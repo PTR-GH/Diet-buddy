@@ -1,0 +1,2114 @@
+PASTEL DIET - full source (Android + iPhone). Each file starts with a ===== FILE: path ===== line.
+PNG images (assets/, public/*.png) are binary and not included here; they are in the GitHub repo.
+
+===== FILE: .github/workflows/build.yml =====
+name: Build apps (Android APK + iPhone web app)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  # ---------- iPhone (and any phone): installable offline web app on GitHub Pages ----------
+  web:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Export web app (served at /<repo-name>/)
+        run: |
+          node -e "const f='app.json',a=require('./'+f);a.expo.experiments={baseUrl:'/'+process.env.REPO};require('fs').writeFileSync(f,JSON.stringify(a,null,2))"
+          npx expo export --platform web
+          touch dist/.nojekyll
+        env:
+          REPO: ${{ github.event.repository.name }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  # ---------- Android: release APK attached to a GitHub Release ----------
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --no-install
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk PastelDiet-${{ github.run_number }}.apk
+      - name: Publish as a GitHub Release (direct .apk download, no zip)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Pastel Diet build ${{ github.run_number }}
+          files: PastelDiet-${{ github.run_number }}.apk
+
+===== FILE: .gitignore =====
+# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# local env files
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+# generated native folders
+/ios
+/android
+
+===== FILE: App.js =====
+import React, { useRef, useState } from 'react';
+import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { StoreProvider, useStore } from './src/store';
+import { C } from './src/theme';
+import Onboarding from './src/screens/Onboarding';
+import Home from './src/screens/Home';
+import Plan from './src/screens/Plan';
+import Stats from './src/screens/Stats';
+import Profile from './src/screens/Profile';
+
+const TABS = [
+  { k: 'home', label: 'Today', color: C.green },
+  { k: 'plan', label: 'Plan', color: C.sky },
+  { k: 'stats', label: 'Stats', color: C.blue },
+  { k: 'me', label: 'Me', color: C.pink },
+];
+
+function Main() {
+  const { ready, profile, plan } = useStore();
+  const [tab, setTab] = useState('home');
+  const fade = useRef(new Animated.Value(1)).current;
+
+  const goTo = (k) => {
+    if (k === tab) return;
+    Animated.timing(fade, { toValue: 0, duration: 110, useNativeDriver: true }).start(() => {
+      setTab(k);
+      Animated.timing(fade, { toValue: 1, duration: 200, useNativeDriver: true }).start();
+    });
+  };
+
+  if (!ready) {
+    return <View style={st.center}><ActivityIndicator color={C.black} /></View>;
+  }
+  if (!profile?.onboarded || !plan) return <Onboarding />;
+
+  const Screen = { home: Home, plan: Plan, stats: Stats, me: Profile }[tab];
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={['top']}>
+      <Animated.View style={{ flex: 1, opacity: fade }}>
+        <Screen goTo={goTo} />
+      </Animated.View>
+      <SafeAreaView edges={['bottom']} style={st.tabWrap}>
+        <View style={st.tabBar}>
+          {TABS.map((t) => {
+            const on = t.k === tab;
+            return (
+              <Pressable key={t.k} onPress={() => goTo(t.k)} style={[st.tab, on && { backgroundColor: t.color }]}>
+                <Text style={[st.tabText, on && { fontWeight: '800' }]}>{t.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </SafeAreaView>
+    </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <StoreProvider>
+        <StatusBar style="dark" />
+        <Main />
+      </StoreProvider>
+    </SafeAreaProvider>
+  );
+}
+
+const st = StyleSheet.create({
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: C.bg },
+  tabWrap: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  tabBar: {
+    flexDirection: 'row', marginHorizontal: 16, marginBottom: 12, padding: 6, borderRadius: 24,
+    backgroundColor: C.white, borderWidth: 1.5, borderColor: C.black,
+  },
+  tab: { flex: 1, paddingVertical: 12, borderRadius: 18, alignItems: 'center' },
+  tabText: { fontSize: 15, color: C.black, fontWeight: '600' },
+});
+
+===== FILE: README.md =====
+# Pastel Diet
+
+An offline diet tracker for **Android and iPhone**, built with Expo (React Native) from one codebase. Everything is stored on the phone (AsyncStorage on Android, the browser's local storage on iPhone). There's no account, no server, and no internet needed after the first open.
+
+| Phone | How you get it | Cost |
+|---|---|---|
+| Android | Install the `.apk` from the repo's Releases | Free |
+| iPhone | Open the web app in Safari → Share → **Add to Home Screen** | Free |
+| iPhone (App Store / TestFlight version) | `eas build -p ios` + Apple Developer account | $99/year |
+
+## Features
+- **One-time onboarding:** name, age, height, weight, city/country/timezone, native place, daily targets (protein, carbs, fiber, fats, sugars, sodium, water, vitamin C, iron, calcium, potassium) and the foods you regularly eat. It's saved locally and never asked again.
+- **Smart 7-day diet chart:** built from your foods and your culinary region (detected from your native place). Portions are scaled toward your protein and carb targets. Every item can be edited: change grams, swap the food, move an item to another day, swap a whole meal between days, add or remove items, or rebuild the whole week.
+- **Bundled nutrition database:** 144 Indian and international foods, per 100 g plus a standard serving. Covers 12 nutrients: kcal, protein, carbs, fat, fiber, sugar, sodium, water, vitamin C, iron, calcium and potassium. You can add your own foods too.
+- **Home screen:** a time-of-day greeting in your saved timezone (Good Morning / Afternoon / Evening, Name) and three ways to log a meal:
+  1. **Eat as planned:** log the scheduled meal for today in one tap, or use **Tweak** to change portions first.
+  2. **Eat by mood:** pick any food that appears anywhere in your diet chart.
+  3. **Cheat meal:** search the whole database, or use **Quick estimate** to type rough macros by hand (and optionally save the food for next time).
+- **Water tracker:** +250 ml, +500 ml and Undo.
+- **Stats:** pastel progress bars for consumed vs target. Sugar and sodium are treated as limits and turn pink when you go over. Also shows vitamins and minerals, a timeline of every log with its macros (tap ✕ to delete one), and a day-by-day history with ‹ › arrows and a History list.
+
+## Project structure
+```
+App.js                      tab shell (Today / Plan / Stats / Me) + onboarding gate
+src/theme.js                black & white + pastel palette, type scale
+src/storage.js              local database layer + schema (AsyncStorage keys)
+src/store.js                app state: profile, plan, logs, water, custom foods
+src/nutrition.js            nutrient math, targets, timezone-aware date/greeting helpers
+src/planner.js              region detection + 7-day plan generator
+src/data/foods.js           bundled nutrition table (per 100 g)
+src/components/ui.js        Card, Btn, Chip, Field, Bar, Sheet, Stepper
+src/components/food.js      FoodPicker, PortionSheet, QuickEntry, NutriLine
+src/screens/Onboarding.js   first-launch setup (also exports TargetsForm, FoodSelector)
+src/screens/Home.js         greeting, 3 logging modes, water
+src/screens/Plan.js         editable diet chart
+src/screens/Stats.js        daily dashboard + history
+src/screens/Profile.js      edit details, targets, foods; erase data
+src/confirm.js              yes/no dialogs that work on Android and iPhone web
+public/                     iPhone home-screen app: index.html, manifest, offline service worker, icons
+.github/workflows/build.yml  cloud build of both versions (no laptop needed)
+```
+
+## Option A: Build both on GitHub (no laptop, works from a phone)
+1. Push this folder to a GitHub repo, on the `main` branch.
+2. One-time setting: repo **Settings → Pages → Source: GitHub Actions**.
+3. Every push runs **Actions → Build apps** (about 10–15 minutes). You can also start it by hand with **Run workflow**. It builds two things:
+   - **iPhone:** the web app goes live at `https://<your-username>.github.io/<repo-name>/`. Open that link in **Safari**, tap **Share → Add to Home Screen**, then launch it from the icon. It opens full-screen like a normal app and works offline after the first open.
+   - **Android:** open the repo's **Releases** and download `PastelDiet-<n>.apk`. It downloads as a plain APK file, not a zip. Open it and allow "Install unknown apps" when it asks. (Android can also use the web link if you prefer.)
+
+**iPhone data note:** your logs live in that home-screen app's storage on the phone. If you delete the home-screen icon, your data is deleted with it. Always open the app from the icon, not from a Safari tab, because the two have separate storage.
+
+## Option B: Build on a computer
+You need Node 20+, JDK 17 and the Android SDK (installing Android Studio gives you the SDK).
+```bash
+npm install
+npx expo start                 # test: open in "Expo Go" on an Android phone by scanning the QR code
+npx expo prebuild --platform android
+cd android
+./gradlew assembleRelease      # Windows: gradlew.bat assembleRelease
+# APK: android/app/build/outputs/apk/release/app-release.apk
+```
+The release build is signed with the default debug key. That's fine for installing on your own phone and sharing with friends, but not for the Play Store.
+
+## Option C: Expo cloud build (EAS), including a native iPhone app
+```bash
+npm install -g eas-cli
+eas login
+eas build -p android --profile preview   # eas.json is already set to produce an .apk
+eas build -p ios --profile production    # needs an Apple Developer account ($99/year); then: eas submit -p ios → TestFlight
+```
+Testing on an iPhone without building: install **Expo Go** from the App Store, run `npx expo start` on a computer, and scan the QR code with the iPhone camera.
+
+## Notes
+- Nutrition values are approximations based on IFCT 2017 and USDA data. Home recipes vary.
+- To add more foods permanently, add a row to `src/data/foods.js`. The row layout is documented at the top of that file.
+- **Me → Erase all data** wipes the phone's copy and restarts onboarding.
+
+===== FILE: app.json =====
+{
+  "expo": {
+    "name": "Pastel Diet",
+    "slug": "pastel-diet",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.pasteldiet.app"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#CDEBC5",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "package": "com.pasteldiet.app",
+      "softwareKeyboardLayoutMode": "pan"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "name": "Pastel Diet",
+      "shortName": "Pastel Diet",
+      "themeColor": "#FAFAF7",
+      "backgroundColor": "#FAFAF7",
+      "display": "standalone",
+      "bundler": "metro",
+      "output": "single"
+    },
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FAFAF7"
+    },
+    "experiments": {
+      "baseUrl": "/pastel-diet"
+    }
+  }
+}
+===== FILE: eas.json =====
+{
+  "cli": { "appVersionSource": "local" },
+  "build": {
+    "preview": { "android": { "buildType": "apk" }, "distribution": "internal" },
+    "production": { "android": { "buildType": "apk" }, "ios": {} }
+  }
+}
+
+===== FILE: index.js =====
+import { registerRootComponent } from 'expo';
+
+import App from './App';
+
+// registerRootComponent calls AppRegistry.registerComponent('main', () => App);
+// It also ensures that whether you load the app in Expo Go or in a native build,
+// the environment is set up appropriately
+registerRootComponent(App);
+
+===== FILE: package.json =====
+{
+  "name": "pastel-diet",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "expo": "~58.1.0",
+    "expo-status-bar": "~58.0.5",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-web": "~0.21.4"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web"
+  },
+  "private": true
+}
+
+===== FILE: public/index.html =====
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <title>Pastel Diet</title>
+    <meta name="theme-color" content="#FAFAF7" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Pastel Diet" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="manifest" href="manifest.json" />
+    <style id="expo-reset">
+      html, body { height: 100%; background: #FAFAF7; }
+      body { overflow: hidden; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+      #root { display: flex; height: 100%; flex: 1; }
+      input { font-size: 17px; } /* stops iOS Safari zooming into text fields */
+    </style>
+  </head>
+  <body>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root"></div>
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js'); });
+      }
+    </script>
+  </body>
+</html>
+
+===== FILE: public/manifest.json =====
+{
+  "name": "Pastel Diet",
+  "short_name": "Pastel Diet",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FAFAF7",
+  "theme_color": "#FAFAF7",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
+===== FILE: public/sw.js =====
+// Offline support: the app shell and bundle are cached on first open, then served from the phone.
+// Paths are relative so the app works at any address (e.g. username.github.io/pastel-diet/).
+const CACHE = 'pastel-diet-v1';
+const ROOT = new URL('./', self.location).href;
+const SHELL = ['./', 'manifest.json', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  // Pages: network first (picks up new versions), fall back to the cached app when offline.
+  if (req.mode === 'navigate') {
+    e.respondWith(
+      fetch(req).then((res) => {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(ROOT, copy));
+        return res;
+      }).catch(() => caches.match(ROOT))
+    );
+    return;
+  }
+  // Scripts and images: cache first (bundle file names change on every build).
+  e.respondWith(
+    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+      return res;
+    }))
+  );
+});
+
+===== FILE: src/components/food.js =====
+import React, { useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { Btn, Chip, Field, Row, Sheet, Stepper, Txt } from './ui';
+import { C } from '../theme';
+import { CATEGORIES } from '../data/foods';
+import { calc, fmt } from '../nutrition';
+import { useStore } from '../store';
+
+export const NutriLine = ({ n, style }) => (
+  <Txt v="small" style={style}>
+    {Math.round(n.kcal)} kcal · P {fmt(n.p)} · C {fmt(n.c)} · F {fmt(n.f)} · Fib {fmt(n.fib)}
+  </Txt>
+);
+
+// Searchable list of foods. `ids` restricts it (used by "Eat by mood").
+export function FoodPicker({ visible, onClose, onPick, title = 'Choose food', ids, extra }) {
+  const { foods } = useStore();
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState(null);
+  useEffect(() => { if (visible) { setQ(''); setCat(null); } }, [visible]);
+
+  const list = useMemo(() => {
+    let l = ids ? foods.filter((f) => ids.includes(f.id)) : foods;
+    if (cat) l = l.filter((f) => f.cat === cat);
+    if (q.trim()) {
+      const t = q.trim().toLowerCase();
+      l = l.filter((f) => f.name.toLowerCase().includes(t));
+    }
+    return l.slice(0, 80);
+  }, [foods, ids, q, cat]);
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title={title}>
+      {extra}
+      <Field placeholder="Search e.g. guava, lamb curry…" value={q} onChangeText={setQ} />
+      {!ids && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 6 }}>
+          <Chip label="All" active={!cat} onPress={() => setCat(null)} />
+          {CATEGORIES.map((c) => <Chip key={c} label={c} active={cat === c} onPress={() => setCat(c)} />)}
+        </ScrollView>
+      )}
+      {list.map((f) => (
+        <Pressable key={f.id} onPress={() => onPick(f)} style={({ pressed }) => [st.row, pressed && { backgroundColor: C.sky }]}>
+          <View style={{ flex: 1 }}>
+            <Txt style={{ fontWeight: '600' }}>{f.name}</Txt>
+            <Txt v="small">{f.cat} · per 100 g: {Math.round(f.per100.kcal)} kcal, P {fmt(f.per100.p)} g</Txt>
+          </View>
+          <Txt v="h3">›</Txt>
+        </Pressable>
+      ))}
+      {!list.length && <Txt v="small" style={{ padding: 10 }}>Nothing found. Use “Quick estimate” to add it manually.</Txt>}
+    </Sheet>
+  );
+}
+
+// Choose grams for a food, see the live nutrition, confirm.
+export function PortionSheet({ visible, food, initialGrams, onClose, onConfirm, confirmLabel = 'Log it' }) {
+  const [g, setG] = useState(100);
+  useEffect(() => { if (visible && food) setG(initialGrams || food.serving || 100); }, [visible, food, initialGrams]);
+  if (!food) return null;
+  const n = calc(food, g);
+  return (
+    <Sheet visible={visible} onClose={onClose} title={food.name}
+      footer={<Btn title={confirmLabel} onPress={() => onConfirm(g)} />}>
+      <Txt v="small" style={{ marginBottom: 8 }}>Portion</Txt>
+      <Stepper value={g} onChange={setG} />
+      <Row style={{ flexWrap: 'wrap', marginTop: 12 }}>
+        {[0.5, 1, 1.5, 2].map((m) => (
+          <Chip key={m} label={`${m}× serving (${Math.round(food.serving * m)} g)`} onPress={() => setG(Math.round(food.serving * m))} />
+        ))}
+      </Row>
+      <View style={st.grid}>
+        {[['Calories', n.kcal, 'kcal'], ['Protein', n.p, 'g'], ['Carbs', n.c, 'g'], ['Fats', n.f, 'g'],
+          ['Fiber', n.fib, 'g'], ['Sugars', n.sug, 'g'], ['Sodium', n.na, 'mg'], ['Water', n.w, 'g'],
+          ['Vit C', n.vc, 'mg'], ['Iron', n.fe, 'mg'], ['Calcium', n.ca, 'mg'], ['Potassium', n.k, 'mg']].map(([l, v, u]) => (
+          <View key={l} style={st.cell}>
+            <Txt v="small">{l}</Txt>
+            <Txt v="h3">{fmt(v)} <Txt v="small">{u}</Txt></Txt>
+          </View>
+        ))}
+      </View>
+    </Sheet>
+  );
+}
+
+const FIELDS = [
+  ['kcal', 'Calories (kcal)'], ['p', 'Protein (g)'], ['c', 'Carbs (g)'], ['f', 'Fats (g)'], ['fib', 'Fiber (g)'],
+  ['sug', 'Sugars (g)'], ['na', 'Sodium (mg)'],
+];
+
+// Manual entry. Values are for the whole portion; stored per 100 g if saved as a custom food.
+export function QuickEntry({ visible, onClose, onDone, title = 'Quick estimate', saveDefault = false }) {
+  const { addCustomFood } = useStore();
+  const [name, setName] = useState('');
+  const [grams, setGrams] = useState('200');
+  const [vals, setVals] = useState({});
+  const [save, setSave] = useState(saveDefault);
+  useEffect(() => { if (visible) { setName(''); setGrams('200'); setVals({}); setSave(saveDefault); } }, [visible]);
+
+  const submit = async () => {
+    const g = Number(grams) || 100;
+    const n = { kcal: 0, p: 0, c: 0, f: 0, fib: 0, sug: 0, na: 0, w: 0, vc: 0, fe: 0, ca: 0, k: 0 };
+    FIELDS.forEach(([k]) => (n[k] = Number(vals[k]) || 0));
+    if (!n.kcal) n.kcal = n.p * 4 + n.c * 4 + n.f * 9;
+    let foodId = null;
+    if (save) {
+      const per100 = {};
+      Object.keys(n).forEach((k) => (per100[k] = (n[k] / g) * 100));
+      const f = await addCustomFood({ name: name || 'My food', serving: g, per100 });
+      foodId = f.id;
+    }
+    onDone({ foodId, name: name || 'Off-plan food', grams: g, n });
+  };
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title={title} footer={<Btn title="Save" onPress={submit} />}>
+      <Field label="What did you eat?" placeholder="e.g. Street momos" value={name} onChangeText={setName} />
+      <Field label="Portion (g)" keyboardType="numeric" value={grams} onChangeText={setGrams} />
+      <Txt v="small" style={{ marginBottom: 10 }}>Rough numbers for the whole portion are fine. Leave calories blank to auto-calculate.</Txt>
+      <View style={st.grid}>
+        {FIELDS.map(([k, l]) => (
+          <Field key={k} style={{ width: '48%' }} label={l} keyboardType="numeric" value={vals[k] || ''}
+            onChangeText={(t) => setVals((v) => ({ ...v, [k]: t }))} />
+        ))}
+      </View>
+      <Row style={{ justifyContent: 'space-between', marginTop: 4 }}>
+        <Txt>Save to “My Foods” for reuse</Txt>
+        <Switch value={save} onValueChange={setSave} trackColor={{ true: C.green }} thumbColor={save ? C.black : '#ccc'} />
+      </Row>
+    </Sheet>
+  );
+}
+
+const st = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 8, borderBottomWidth: 1, borderBottomColor: C.line, borderRadius: 10 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 14 },
+  cell: { width: '31%', backgroundColor: C.white, borderRadius: 14, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: C.line },
+});
+
+===== FILE: src/components/ui.js =====
+import React, { useEffect, useRef } from 'react';
+import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { C, R, T } from '../theme';
+
+export const Txt = ({ v = 'body', style, ...p }) => <Text style={[T[v], style]} {...p} />;
+
+export const Card = ({ color = C.white, style, children, onPress, flex }) => {
+  const body = <View style={[s.card, { backgroundColor: color }, color === C.white && s.cardBorder, onPress && flex ? { flex: 1 } : null, style]}>{children}</View>;
+  return onPress
+    ? <Pressable onPress={onPress} style={({ pressed }) => [flex ? { flex } : null, pressed && { opacity: 0.85, transform: [{ scale: 0.99 }] }]}>{body}</Pressable>
+    : body;
+};
+
+export const Btn = ({ title, onPress, kind = 'solid', color, style, small, disabled }) => {
+  const bg = kind === 'solid' ? C.black : kind === 'pastel' ? color || C.green : 'transparent';
+  const fg = kind === 'solid' ? C.white : C.black;
+  return (
+    <Pressable
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        s.btn, small && s.btnSmall, { backgroundColor: bg },
+        kind === 'outline' && s.btnOutline, disabled && { opacity: 0.35 }, pressed && { opacity: 0.75 }, style,
+      ]}>
+      <Text style={[s.btnText, small && { fontSize: 14 }, { color: fg }]}>{title}</Text>
+    </Pressable>
+  );
+};
+
+export const Chip = ({ label, active, onPress, color = C.green }) => (
+  <Pressable onPress={onPress} style={[s.chip, active ? { backgroundColor: color, borderColor: C.black } : null]}>
+    <Text style={[s.chipText, active && { fontWeight: '700' }]}>{label}</Text>
+  </Pressable>
+);
+
+export const Field = ({ label, hint, style, ...p }) => (
+  <View style={[{ marginBottom: 14 }, style]}>
+    {label ? <Txt v="small" style={{ marginBottom: 6, color: C.black, fontWeight: '600' }}>{label}</Txt> : null}
+    <TextInput placeholderTextColor="#AAA" style={s.input} {...p} />
+    {hint ? <Txt v="small" style={{ marginTop: 4 }}>{hint}</Txt> : null}
+  </View>
+);
+
+export const Bar = ({ value, target, color, limit }) => {
+  const pct = target > 0 ? value / target : 0;
+  const w = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(w, { toValue: Math.min(1, pct), duration: 600, useNativeDriver: false }).start();
+  }, [pct]);
+  const over = pct > 1;
+  return (
+    <View style={s.barTrack}>
+      <Animated.View
+        style={[s.barFill, {
+          backgroundColor: over && limit ? C.over : color,
+          width: w.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }),
+        }]}
+      />
+    </View>
+  );
+};
+
+export const Row = ({ style, children }) => <View style={[{ flexDirection: 'row', alignItems: 'center' }, style]}>{children}</View>;
+
+export const Divider = () => <View style={{ height: 1, backgroundColor: C.line, marginVertical: 10 }} />;
+
+export function Sheet({ visible, onClose, title, children, footer }) {
+  return (
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <Pressable style={s.backdrop} onPress={onClose} />
+      <KeyboardAvoidingView pointerEvents="box-none" behavior={Platform.OS === "ios" ? "padding" : undefined} style={s.sheetWrap}>
+        <View style={s.sheet}>
+          <View style={s.grabber} />
+          <Row style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+            <Txt v="h2" style={{ flex: 1 }}>{title}</Txt>
+            <Pressable onPress={onClose} hitSlop={12}><Txt v="h2">×</Txt></Pressable>
+          </Row>
+          <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>{children}</ScrollView>
+          {footer ? <View style={{ paddingTop: 10 }}>{footer}</View> : null}
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+export const Stepper = ({ value, onChange, step = 10, unit = 'g' }) => (
+  <Row style={s.stepper}>
+    <Pressable style={s.stepBtn} onPress={() => onChange(Math.max(step, (Number(value) || 0) - step))}><Txt v="h2">−</Txt></Pressable>
+    <TextInput
+      style={s.stepInput}
+      keyboardType="numeric"
+      value={String(value)}
+      onChangeText={(t) => onChange(Number(t.replace(/[^0-9.]/g, '')) || 0)}
+    />
+    <Txt v="small" style={{ marginRight: 8 }}>{unit}</Txt>
+    <Pressable style={s.stepBtn} onPress={() => onChange((Number(value) || 0) + step)}><Txt v="h2">+</Txt></Pressable>
+  </Row>
+);
+
+const s = StyleSheet.create({
+  card: { borderRadius: R.card, padding: 18, marginBottom: 14 },
+  cardBorder: { borderWidth: 1, borderColor: C.line },
+  btn: { borderRadius: R.btn, paddingVertical: 16, paddingHorizontal: 20, alignItems: 'center', justifyContent: 'center' },
+  btnSmall: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 12 },
+  btnOutline: { borderWidth: 1.5, borderColor: C.black },
+  btnText: { fontSize: 16, fontWeight: '700' },
+  chip: { borderWidth: 1, borderColor: C.line, borderRadius: R.pill, paddingVertical: 8, paddingHorizontal: 14, marginRight: 8, marginBottom: 8, backgroundColor: C.white },
+  chipText: { fontSize: 14, color: C.black },
+  input: { borderWidth: 1, borderColor: C.line, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 17, backgroundColor: C.white, color: C.black },
+  barTrack: { height: 12, borderRadius: 6, backgroundColor: '#F0F0EC', overflow: 'hidden' },
+  barFill: { height: 12, borderRadius: 6 },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)' },
+  sheetWrap: { position: 'absolute', left: 0, right: 0, bottom: 0, top: '10%', justifyContent: 'flex-end' },
+  sheet: { maxHeight: '100%', backgroundColor: C.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 20, paddingBottom: 30 },
+  grabber: { alignSelf: 'center', width: 44, height: 5, borderRadius: 3, backgroundColor: '#DDD', marginBottom: 12 },
+  stepper: { borderWidth: 1, borderColor: C.line, borderRadius: 16, backgroundColor: C.white, alignSelf: 'flex-start' },
+  stepBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  stepInput: { width: 80, textAlign: 'center', fontSize: 20, fontWeight: '700', color: C.black },
+});
+
+===== FILE: src/confirm.js =====
+import { Alert, Platform } from 'react-native';
+
+// Alert.alert does nothing in the browser / iPhone home-screen app, so use the browser dialog there.
+export function confirm(title, message, okText, onOk, destructive) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${title}\n\n${message}`)) onOk();
+    return;
+  }
+  Alert.alert(title, message, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: okText, style: destructive ? 'destructive' : 'default', onPress: onOk },
+  ]);
+}
+
+===== FILE: src/data/foods.js =====
+// Bundled offline nutrition table. All values are PER 100 g (edible portion, as eaten).
+// Sources: approximations from IFCT 2017 (India) and USDA FoodData Central; home-style
+// recipes vary, so treat dish values as close estimates.
+//
+// Row layout:
+// [id, name, category, role, meals, region, servingG, kcal, protein, carbs, fat, fiber,
+//  sugar, sodiumMg, waterG, vitCMg, ironMg, calciumMg, potassiumMg]
+//
+// role   -> used by the planner: grain | breakfast | protein | veg | fruit | dairy | snack | fat | drink | treat
+// meals  -> b = breakfast, m = lunch/dinner, s = snack
+// region -> s = South Indian, n = North Indian, i = International, a = everywhere
+
+const ROWS = [
+  // ---------- Staples ----------
+  ['rice_white', 'White rice (cooked)', 'Staples', 'grain', 'm', 'a', 150, 130, 2.7, 28, 0.3, 0.4, 0.1, 1, 68, 0, 0.2, 10, 35],
+  ['rice_brown', 'Brown rice (cooked)', 'Staples', 'grain', 'm', 'a', 150, 112, 2.3, 23.5, 0.8, 1.8, 0.4, 5, 73, 0, 0.5, 10, 79],
+  ['chapati', 'Chapati / Roti (2)', 'Staples', 'grain', 'm', 'a', 80, 280, 9, 46, 6, 5, 1.5, 250, 30, 0, 2.6, 30, 150],
+  ['jowar_roti', 'Jowar roti (2)', 'Staples', 'grain', 'm', 'a', 100, 250, 8, 50, 2.5, 6, 1, 150, 35, 0, 2.5, 20, 200],
+  ['ragi_mudde', 'Ragi mudde / ragi ball', 'Staples', 'grain', 'm', 's', 150, 110, 2.4, 24, 0.4, 3.8, 0.3, 5, 70, 0, 1.3, 115, 135],
+  ['quinoa', 'Quinoa (cooked)', 'Staples', 'grain', 'm', 'i', 150, 120, 4.4, 21.3, 1.9, 2.8, 0.9, 7, 72, 0, 1.5, 17, 172],
+  ['pasta', 'Pasta (cooked)', 'Staples', 'grain', 'm', 'i', 180, 158, 5.8, 31, 0.9, 1.8, 0.6, 1, 62, 0, 1.3, 7, 44],
+  ['potato', 'Potato (boiled)', 'Staples', 'grain', 'm', 'a', 150, 87, 1.9, 20, 0.1, 1.8, 0.9, 5, 77, 13, 0.3, 5, 379],
+  ['sweet_potato', 'Sweet potato (boiled)', 'Staples', 'grain', 'ms', 'a', 150, 76, 1.4, 17.7, 0.1, 2.5, 5.7, 27, 80, 12.8, 0.7, 27, 230],
+  ['veg_pulao', 'Veg pulao', 'Staples', 'grain', 'm', 'a', 250, 150, 3, 25, 4.5, 1.5, 1, 300, 63, 4, 0.8, 18, 100],
+  ['lemon_rice', 'Lemon rice / Pulihora', 'Staples', 'grain', 'm', 's', 200, 175, 3, 30, 5, 1, 0.5, 320, 60, 5, 0.5, 12, 60],
+  ['curd_rice', 'Curd rice', 'Staples', 'grain', 'm', 's', 250, 110, 3.5, 18, 2.8, 0.4, 2, 250, 75, 1, 0.2, 70, 100],
+  ['idli', 'Idli (3 pcs)', 'Staples', 'breakfast', 'b', 's', 120, 140, 4.5, 28, 0.6, 1.5, 0.3, 330, 58, 0, 1, 20, 70],
+  ['dosa', 'Plain dosa', 'Staples', 'breakfast', 'b', 's', 100, 170, 4, 29, 4, 1.2, 0.5, 300, 50, 0, 0.9, 15, 80],
+  ['masala_dosa', 'Masala dosa', 'Staples', 'breakfast', 'b', 's', 180, 190, 4, 27, 7.5, 2, 1.5, 400, 52, 6, 1, 20, 200],
+  ['pesarattu', 'Pesarattu (moong dosa)', 'Staples', 'breakfast', 'b', 's', 120, 180, 8, 25, 5, 4, 1, 280, 55, 2, 2, 30, 300],
+  ['upma', 'Upma', 'Staples', 'breakfast', 'b', 'a', 200, 125, 3.3, 19, 4, 1.5, 1, 300, 70, 2, 0.8, 12, 70],
+  ['poha', 'Poha', 'Staples', 'breakfast', 'b', 'n', 200, 130, 2.6, 23, 3.5, 1.2, 1.5, 280, 68, 5, 2.5, 10, 90],
+  ['oats', 'Oats porridge (water)', 'Staples', 'breakfast', 'b', 'a', 250, 71, 2.5, 12, 1.5, 1.7, 0.3, 4, 84, 0, 0.9, 9, 70],
+  ['oats_raw', 'Rolled oats (dry)', 'Staples', 'breakfast', 'b', 'a', 40, 389, 16.9, 66, 6.9, 10.6, 1, 2, 8, 0, 4.7, 54, 429],
+  ['bread_ww', 'Whole-wheat bread', 'Staples', 'breakfast', 'bs', 'i', 60, 247, 13, 41, 3.4, 7, 6, 450, 38, 0, 2.5, 160, 250],
+  ['bread_white', 'White bread', 'Staples', 'breakfast', 'bs', 'i', 50, 265, 9, 49, 3.2, 2.7, 5, 490, 36, 0, 3.6, 260, 115],
+  ['muesli', 'Muesli', 'Staples', 'breakfast', 'b', 'i', 50, 370, 10, 66, 6, 7, 20, 200, 6, 0, 4, 50, 400],
+  ['cornflakes', 'Cornflakes', 'Staples', 'breakfast', 'b', 'i', 30, 357, 7.5, 84, 0.4, 3.3, 9, 730, 3, 0, 8, 5, 100],
+
+  // ---------- Proteins ----------
+  ['egg', 'Egg (boiled, 1)', 'Proteins', 'protein', 'bms', 'a', 50, 155, 12.6, 1.1, 10.6, 0, 1.1, 124, 75, 0, 1.2, 50, 126],
+  ['egg_white', 'Egg white (1)', 'Proteins', 'protein', 'bs', 'a', 33, 52, 10.9, 0.7, 0.2, 0, 0.7, 166, 88, 0, 0.1, 7, 163],
+  ['omelette', 'Omelette (2 eggs)', 'Proteins', 'protein', 'b', 'a', 100, 154, 10.6, 0.6, 11.7, 0, 0.6, 300, 76, 0, 1.5, 48, 117],
+  ['egg_bhurji', 'Egg bhurji', 'Proteins', 'protein', 'bm', 'a', 120, 180, 11, 3, 14, 0.7, 1.5, 350, 70, 6, 1.6, 50, 160],
+  ['chicken_breast', 'Chicken breast (grilled)', 'Proteins', 'protein', 'm', 'a', 150, 165, 31, 0, 3.6, 0, 0, 74, 65, 0, 1, 15, 256],
+  ['chicken_thigh', 'Chicken thigh (cooked)', 'Proteins', 'protein', 'm', 'a', 150, 209, 26, 0, 10.9, 0, 0, 88, 62, 0, 1.3, 11, 222],
+  ['tandoori_chicken', 'Tandoori chicken', 'Proteins', 'protein', 'm', 'n', 150, 150, 24, 3, 5, 0.5, 1.5, 480, 66, 2, 1.3, 25, 280],
+  ['lamb', 'Lamb / mutton (cooked)', 'Proteins', 'protein', 'm', 'a', 120, 258, 25.6, 0, 16.5, 0, 0, 72, 57, 0, 1.9, 17, 310],
+  ['lamb_chops', 'Lamb chops (grilled)', 'Proteins', 'protein', 'm', 'i', 120, 280, 25, 0, 20, 0, 0, 70, 54, 0, 1.9, 18, 320],
+  ['mutton_keema', 'Mutton keema', 'Proteins', 'protein', 'm', 'a', 150, 210, 16, 5, 14, 1.2, 1.5, 420, 63, 3, 2.2, 30, 260],
+  ['paneer', 'Paneer', 'Proteins', 'protein', 'ms', 'a', 100, 265, 18.3, 1.2, 20.8, 0, 1.2, 30, 52, 0, 0.2, 480, 100],
+  ['tofu', 'Tofu (firm)', 'Proteins', 'protein', 'm', 'i', 100, 144, 17.3, 2.8, 8.7, 2.3, 0.6, 14, 70, 0.2, 2.7, 680, 237],
+  ['soya_chunks', 'Soya chunks (cooked)', 'Proteins', 'protein', 'm', 'a', 100, 115, 17, 11, 0.3, 4.3, 2, 5, 66, 0, 3, 115, 600],
+  ['mushroom', 'Mushrooms (sautéed)', 'Proteins', 'veg', 'm', 'a', 100, 45, 3.6, 4, 2, 1.8, 2, 10, 89, 2, 0.6, 5, 350],
+  ['chickpeas', 'Chickpeas (boiled)', 'Proteins', 'protein', 'ms', 'a', 100, 164, 8.9, 27.4, 2.6, 7.6, 4.8, 7, 60, 1.3, 2.9, 49, 291],
+  ['sprouts', 'Moong sprouts', 'Proteins', 'snack', 'bs', 'a', 100, 30, 3, 6, 0.2, 1.8, 4.1, 6, 90, 13, 0.9, 13, 149],
+  ['whey', 'Whey protein (1 scoop)', 'Proteins', 'snack', 'bs', 'a', 30, 400, 80, 8, 6, 0, 5, 300, 5, 0, 1, 400, 500],
+  ['peanut_butter', 'Peanut butter', 'Proteins', 'fat', 'bs', 'a', 32, 588, 25, 20, 50, 6, 9, 360, 1.8, 0, 1.9, 49, 649],
+
+  // ---------- Seafood ----------
+  ['fish_grilled', 'Fish (grilled, white)', 'Seafood', 'protein', 'm', 'a', 150, 110, 23, 0, 1.8, 0, 0, 75, 73, 0, 0.4, 20, 420],
+  ['salmon', 'Salmon (cooked)', 'Seafood', 'protein', 'm', 'i', 120, 206, 22, 0, 12.4, 0, 0, 61, 65, 0, 0.3, 15, 384],
+  ['tuna', 'Tuna (canned in water)', 'Seafood', 'protein', 'ms', 'i', 100, 116, 25.5, 0, 0.8, 0, 0, 247, 70, 0, 1.5, 11, 237],
+  ['fish_fry', 'Fish fry', 'Seafood', 'protein', 'm', 'a', 120, 220, 20, 6, 13, 0.5, 0.5, 450, 58, 1, 1.2, 40, 330],
+  ['prawns', 'Prawns (cooked)', 'Seafood', 'protein', 'm', 'a', 120, 99, 24, 0.2, 0.3, 0, 0, 111, 77, 0, 0.5, 70, 170],
+  ['oysters', 'Oysters (steamed)', 'Seafood', 'protein', 'm', 'i', 100, 100, 11, 5.5, 2.8, 0, 0, 210, 80, 6, 6.5, 10, 200],
+
+  // ---------- Curries & dishes ----------
+  ['chicken_curry', 'Chicken curry', 'Curries', 'protein', 'm', 'a', 200, 140, 13, 4, 8, 0.8, 1.5, 380, 72, 3, 1, 25, 230],
+  ['chicken_fry', 'Chicken fry (Andhra style)', 'Curries', 'protein', 'm', 's', 150, 230, 22, 5, 13.5, 1, 1, 500, 57, 3, 1.4, 25, 280],
+  ['butter_chicken', 'Butter chicken', 'Curries', 'protein', 'm', 'n', 200, 190, 12, 6, 13, 0.8, 3, 450, 65, 2, 1, 50, 220],
+  ['mutton_curry', 'Mutton / lamb curry', 'Curries', 'protein', 'm', 'a', 200, 175, 14, 4, 11.5, 0.8, 1.5, 400, 68, 2, 1.8, 25, 240],
+  ['fish_curry', 'Fish curry', 'Curries', 'protein', 'm', 'a', 200, 120, 13, 4, 6, 0.8, 1.5, 420, 75, 4, 1, 40, 280],
+  ['prawn_curry', 'Prawn curry', 'Curries', 'protein', 'm', 'a', 200, 125, 13, 5, 6, 1, 2, 450, 74, 4, 1.5, 70, 250],
+  ['egg_curry', 'Egg curry', 'Curries', 'protein', 'm', 'a', 200, 135, 8, 4.5, 9.5, 1, 2, 380, 75, 4, 1.2, 40, 160],
+  ['paneer_butter', 'Paneer butter masala', 'Curries', 'protein', 'm', 'n', 200, 230, 9, 8, 18, 1, 4, 420, 62, 3, 0.8, 200, 180],
+  ['palak_paneer', 'Palak paneer', 'Curries', 'protein', 'm', 'n', 200, 160, 8, 6, 12, 2, 2, 380, 70, 10, 2, 220, 350],
+  ['dal', 'Dal tadka (toor)', 'Curries', 'protein', 'm', 'a', 200, 105, 6, 14, 3, 3, 1, 300, 75, 2, 1.5, 25, 250],
+  ['moong_dal', 'Moong dal (plain)', 'Curries', 'protein', 'm', 'a', 200, 105, 7, 19, 0.4, 4.8, 1, 200, 72, 1, 1.4, 27, 266],
+  ['rajma', 'Rajma curry', 'Curries', 'protein', 'm', 'n', 200, 140, 7, 18, 4.5, 6, 1.5, 350, 68, 3, 2, 40, 360],
+  ['chole', 'Chole (chickpea curry)', 'Curries', 'protein', 'm', 'n', 200, 150, 7, 20, 5, 6, 3, 380, 65, 3, 2.2, 45, 300],
+  ['sambar', 'Sambar', 'Curries', 'veg', 'bm', 's', 200, 65, 3, 9, 2, 2.5, 2, 350, 85, 5, 0.9, 30, 200],
+  ['rasam', 'Rasam', 'Curries', 'veg', 'm', 's', 150, 35, 1, 5, 1.2, 1, 1.5, 400, 92, 6, 0.5, 15, 150],
+  ['mushroom_curry', 'Mushroom curry', 'Curries', 'veg', 'm', 'a', 200, 85, 3, 6, 5.5, 1.5, 2.5, 380, 82, 4, 0.8, 30, 250],
+  ['chicken_biryani', 'Chicken biryani', 'Curries', 'treat', 'm', 'a', 300, 180, 9, 22, 6.5, 1, 1, 400, 58, 2, 1, 20, 160],
+  ['mutton_biryani', 'Mutton biryani', 'Curries', 'treat', 'm', 'a', 300, 210, 10, 22, 9, 1, 1, 420, 56, 2, 1.3, 20, 160],
+  ['haleem', 'Haleem', 'Curries', 'treat', 'm', 's', 250, 160, 11, 12, 7.5, 2, 1, 380, 67, 2, 1.8, 30, 200],
+
+  // ---------- Veggies ----------
+  ['spinach', 'Spinach / palak (cooked)', 'Veggies', 'veg', 'm', 'a', 100, 23, 2.9, 3.6, 0.4, 2.2, 0.4, 79, 91, 28, 2.7, 99, 558],
+  ['broccoli', 'Broccoli (steamed)', 'Veggies', 'veg', 'm', 'i', 100, 35, 2.4, 7.2, 0.4, 3.3, 1.4, 41, 89, 65, 0.7, 40, 293],
+  ['mixed_veg', 'Mixed veg sabzi', 'Veggies', 'veg', 'm', 'a', 150, 90, 2.5, 9, 5, 3, 3.5, 300, 80, 15, 0.8, 35, 250],
+  ['bhindi', 'Bhindi / okra fry', 'Veggies', 'veg', 'm', 'a', 120, 110, 2.2, 9, 7.5, 3.5, 1.8, 250, 78, 18, 0.7, 80, 300],
+  ['cabbage_poriyal', 'Cabbage poriyal', 'Veggies', 'veg', 'm', 's', 120, 70, 1.8, 7, 4, 2.8, 3.5, 250, 85, 30, 0.5, 45, 180],
+  ['beans_poriyal', 'Beans poriyal', 'Veggies', 'veg', 'm', 's', 120, 75, 2, 8, 4, 3.4, 3, 250, 84, 10, 1, 40, 210],
+  ['brinjal_curry', 'Brinjal curry (gutti vankaya)', 'Veggies', 'veg', 'm', 's', 150, 120, 2, 9, 9, 3.5, 4, 320, 78, 3, 0.5, 15, 250],
+  ['aloo_sabzi', 'Aloo sabzi', 'Veggies', 'veg', 'm', 'n', 150, 120, 2, 16, 5.5, 2, 1, 300, 75, 10, 0.6, 15, 350],
+  ['salad', 'Green salad', 'Veggies', 'veg', 'ms', 'a', 150, 20, 1.2, 3.8, 0.2, 1.8, 2, 20, 94, 15, 0.8, 30, 250],
+  ['cucumber', 'Cucumber', 'Veggies', 'veg', 'ms', 'a', 100, 15, 0.7, 3.6, 0.1, 0.5, 1.7, 2, 95, 2.8, 0.3, 16, 147],
+  ['tomato', 'Tomato', 'Veggies', 'veg', 'ms', 'a', 100, 18, 0.9, 3.9, 0.2, 1.2, 2.6, 5, 94.5, 13.7, 0.3, 10, 237],
+  ['carrot', 'Carrot', 'Veggies', 'veg', 'ms', 'a', 100, 41, 0.9, 9.6, 0.2, 2.8, 4.7, 69, 88, 5.9, 0.3, 33, 320],
+  ['beetroot', 'Beetroot', 'Veggies', 'veg', 'ms', 'a', 100, 43, 1.6, 9.6, 0.2, 2.8, 6.8, 78, 88, 4.9, 0.8, 16, 325],
+
+  // ---------- Fruits ----------
+  ['guava', 'Guava', 'Fruits', 'fruit', 'bs', 'a', 150, 68, 2.6, 14.3, 1, 5.4, 8.9, 2, 81, 228, 0.3, 18, 417],
+  ['dragon_fruit', 'Dragon fruit', 'Fruits', 'fruit', 'bs', 'a', 150, 60, 1.2, 13, 0, 3, 8, 0, 84, 3, 0.7, 9, 116],
+  ['banana', 'Banana', 'Fruits', 'fruit', 'bs', 'a', 120, 89, 1.1, 22.8, 0.3, 2.6, 12.2, 1, 75, 8.7, 0.3, 5, 358],
+  ['apple', 'Apple', 'Fruits', 'fruit', 'bs', 'a', 180, 52, 0.3, 13.8, 0.2, 2.4, 10.4, 1, 85.6, 4.6, 0.1, 6, 107],
+  ['papaya', 'Papaya', 'Fruits', 'fruit', 'bs', 'a', 200, 43, 0.5, 10.8, 0.3, 1.7, 7.8, 8, 88, 60.9, 0.3, 20, 182],
+  ['orange', 'Orange', 'Fruits', 'fruit', 'bs', 'a', 150, 47, 0.9, 11.8, 0.1, 2.4, 9.4, 0, 86.8, 53.2, 0.1, 40, 181],
+  ['mango', 'Mango', 'Fruits', 'fruit', 'bs', 'a', 150, 60, 0.8, 15, 0.4, 1.6, 13.7, 1, 83.5, 36.4, 0.2, 11, 168],
+  ['watermelon', 'Watermelon', 'Fruits', 'fruit', 's', 'a', 250, 30, 0.6, 7.6, 0.2, 0.4, 6.2, 1, 91.4, 8.1, 0.2, 7, 112],
+  ['pomegranate', 'Pomegranate', 'Fruits', 'fruit', 'bs', 'a', 100, 83, 1.7, 18.7, 1.2, 4, 13.7, 3, 77.9, 10.2, 0.3, 10, 236],
+  ['grapes', 'Grapes', 'Fruits', 'fruit', 's', 'a', 100, 69, 0.7, 18, 0.2, 0.9, 15.5, 2, 80.5, 3.2, 0.4, 10, 191],
+  ['pineapple', 'Pineapple', 'Fruits', 'fruit', 's', 'a', 150, 50, 0.5, 13.1, 0.1, 1.4, 9.9, 1, 86, 47.8, 0.3, 13, 109],
+  ['kiwi', 'Kiwi', 'Fruits', 'fruit', 'bs', 'i', 75, 61, 1.1, 14.7, 0.5, 3, 9, 3, 83, 92.7, 0.3, 34, 312],
+  ['sapota', 'Sapota / chikoo', 'Fruits', 'fruit', 's', 'a', 100, 83, 0.4, 20, 1.1, 5.3, 14.7, 12, 78, 14.7, 0.8, 21, 193],
+  ['strawberries', 'Strawberries', 'Fruits', 'fruit', 'bs', 'i', 100, 32, 0.7, 7.7, 0.3, 2, 4.9, 1, 91, 58.8, 0.4, 16, 153],
+  ['blueberries', 'Blueberries', 'Fruits', 'fruit', 'bs', 'i', 100, 57, 0.7, 14.5, 0.3, 2.4, 10, 1, 84, 9.7, 0.3, 6, 77],
+  ['dates', 'Dates', 'Fruits', 'snack', 's', 'a', 30, 282, 2.5, 75, 0.4, 8, 63, 2, 21, 0.4, 1, 39, 656],
+  ['avocado', 'Avocado', 'Fruits', 'fat', 'bs', 'i', 100, 160, 2, 8.5, 14.7, 6.7, 0.7, 7, 73, 10, 0.6, 12, 485],
+
+  // ---------- Dairy ----------
+  ['milk_toned', 'Milk (toned)', 'Dairy', 'dairy', 'bs', 'a', 250, 58, 3.2, 4.8, 3, 0, 4.8, 44, 88, 0, 0, 120, 150],
+  ['milk_whole', 'Milk (whole)', 'Dairy', 'dairy', 'bs', 'a', 250, 61, 3.2, 4.8, 3.3, 0, 5, 43, 88, 0, 0, 113, 132],
+  ['curd', 'Curd / yogurt', 'Dairy', 'dairy', 'bms', 'a', 150, 61, 3.5, 4.7, 3.3, 0, 4.7, 46, 88, 0.5, 0.1, 121, 155],
+  ['greek_yogurt', 'Greek yogurt (low fat)', 'Dairy', 'dairy', 'bs', 'i', 150, 59, 10.2, 3.6, 0.4, 0, 3.2, 36, 85, 0, 0.1, 110, 141],
+  ['buttermilk', 'Buttermilk / chaas', 'Dairy', 'drink', 'ms', 'a', 250, 25, 1.5, 2.5, 1, 0, 2.5, 200, 94, 1, 0.1, 60, 80],
+  ['cheese', 'Cheddar cheese', 'Dairy', 'fat', 'bs', 'i', 20, 403, 25, 1.3, 33, 0, 0.5, 621, 37, 0, 0.7, 721, 98],
+  ['ghee', 'Ghee', 'Dairy', 'fat', 'm', 'a', 5, 900, 0, 0, 100, 0, 0, 2, 0.2, 0, 0, 4, 5],
+  ['butter', 'Butter', 'Dairy', 'fat', 'b', 'a', 10, 717, 0.9, 0.1, 81, 0, 0.1, 600, 16, 0, 0, 24, 24],
+  ['lassi', 'Sweet lassi', 'Dairy', 'drink', 's', 'n', 250, 90, 3, 14, 2.5, 0, 13, 45, 80, 0.5, 0.1, 100, 140],
+
+  // ---------- Nuts & seeds ----------
+  ['almonds', 'Almonds', 'Nuts & Seeds', 'snack', 'bs', 'a', 20, 579, 21, 21.6, 49.9, 12.5, 4.4, 1, 4.4, 0, 3.7, 269, 733],
+  ['walnuts', 'Walnuts', 'Nuts & Seeds', 'snack', 'bs', 'a', 20, 654, 15.2, 13.7, 65.2, 6.7, 2.6, 2, 4, 1.3, 2.9, 98, 441],
+  ['peanuts', 'Peanuts (roasted)', 'Nuts & Seeds', 'snack', 's', 'a', 30, 585, 24, 21.5, 49.7, 8, 4.2, 6, 1.6, 0, 2.3, 54, 658],
+  ['cashews', 'Cashews', 'Nuts & Seeds', 'snack', 's', 'a', 20, 553, 18.2, 30.2, 43.9, 3.3, 5.9, 12, 5.2, 0.5, 6.7, 37, 660],
+  ['chia', 'Chia seeds', 'Nuts & Seeds', 'fat', 'bs', 'a', 10, 486, 16.5, 42, 30.7, 34.4, 0, 16, 5.8, 1.6, 7.7, 631, 407],
+  ['flax', 'Flax seeds', 'Nuts & Seeds', 'fat', 'bs', 'a', 10, 534, 18.3, 28.9, 42.2, 27.3, 1.6, 30, 7, 0.6, 5.7, 255, 813],
+  ['pumpkin_seeds', 'Pumpkin seeds', 'Nuts & Seeds', 'snack', 's', 'a', 15, 559, 30, 10.7, 49, 6, 1.4, 7, 5, 1.9, 8.8, 46, 809],
+  ['olive_oil', 'Olive oil', 'Nuts & Seeds', 'fat', 'm', 'i', 10, 884, 0, 0, 100, 0, 0, 2, 0, 0, 0.6, 1, 1],
+
+  // ---------- Snacks ----------
+  ['makhana', 'Makhana (roasted)', 'Snacks', 'snack', 's', 'a', 25, 350, 9.7, 77, 0.1, 14.5, 0, 1, 12, 0, 1.4, 60, 500],
+  ['roasted_chana', 'Roasted chana', 'Snacks', 'snack', 's', 'a', 30, 370, 22, 58, 5, 17, 10, 25, 10, 0, 6, 58, 846],
+  ['sundal', 'Sundal (chana)', 'Snacks', 'snack', 's', 's', 100, 140, 7.5, 20, 3.5, 6, 2, 250, 66, 3, 2, 40, 250],
+  ['protein_bar', 'Protein bar', 'Snacks', 'snack', 's', 'a', 60, 380, 20, 40, 13, 5, 18, 250, 10, 0, 2, 150, 200],
+  ['dark_choc', 'Dark chocolate 70%', 'Snacks', 'treat', 's', 'a', 20, 598, 7.8, 45.9, 42.6, 10.9, 24, 20, 1.4, 0, 11.9, 73, 715],
+  ['sandwich_veg', 'Veg sandwich', 'Snacks', 'breakfast', 'bs', 'i', 150, 220, 7, 30, 8, 3, 4, 450, 50, 6, 1.6, 90, 200],
+  ['smoothie', 'Banana milk smoothie', 'Snacks', 'breakfast', 'bs', 'a', 300, 85, 3, 15, 1.5, 1.2, 12, 40, 80, 5, 0.2, 100, 250],
+
+  // ---------- Drinks ----------
+  ['coconut_water', 'Coconut water', 'Drinks', 'drink', 's', 'a', 250, 19, 0.7, 3.7, 0.2, 1.1, 2.6, 105, 95, 2.4, 0.3, 24, 250],
+  ['tea', 'Tea (milk + sugar)', 'Drinks', 'drink', 'bs', 'a', 150, 40, 1, 7, 1, 0, 6.5, 15, 90, 0, 0.1, 35, 60],
+  ['filter_coffee', 'Filter coffee (milk + sugar)', 'Drinks', 'drink', 'bs', 'a', 150, 45, 1.3, 7, 1.3, 0, 6.5, 20, 89, 0, 0.1, 40, 100],
+  ['black_coffee', 'Black coffee', 'Drinks', 'drink', 'bs', 'a', 240, 1, 0.1, 0, 0, 0, 0, 2, 99.4, 0, 0, 2, 49],
+  ['orange_juice', 'Fresh orange juice', 'Drinks', 'drink', 'bs', 'a', 250, 45, 0.7, 10.4, 0.2, 0.2, 8.4, 1, 88, 50, 0.2, 11, 200],
+  ['cola', 'Cola / soft drink', 'Drinks', 'treat', 's', 'a', 330, 42, 0, 10.6, 0, 0, 10.6, 4, 89, 0, 0, 2, 0],
+
+  // ---------- Outside food / cheat ----------
+  ['pizza', 'Pizza (margherita)', 'Outside Food', 'treat', 'ms', 'a', 200, 266, 11, 33, 10, 2.3, 3.6, 600, 46, 0.5, 2.5, 190, 170],
+  ['burger', 'Chicken burger', 'Outside Food', 'treat', 'ms', 'a', 200, 250, 13, 24, 11, 1.5, 4.5, 500, 49, 1, 2, 60, 220],
+  ['fries', 'French fries', 'Outside Food', 'treat', 's', 'a', 120, 312, 3.4, 41, 15, 3.8, 0.3, 210, 38, 4.7, 0.8, 18, 579],
+  ['fried_chicken', 'Chicken 65 / fried chicken', 'Outside Food', 'treat', 'ms', 'a', 150, 270, 22, 10, 16, 0.5, 1, 650, 50, 1, 1.2, 25, 250],
+  ['shawarma', 'Chicken shawarma roll', 'Outside Food', 'treat', 'ms', 'a', 250, 230, 13, 22, 10, 1.5, 2, 550, 52, 3, 1.5, 50, 230],
+  ['noodles', 'Hakka noodles', 'Outside Food', 'treat', 'm', 'a', 250, 170, 4, 25, 6, 1.5, 2, 520, 62, 4, 0.8, 15, 100],
+  ['fried_rice', 'Fried rice', 'Outside Food', 'treat', 'm', 'a', 250, 170, 4.5, 26, 5.5, 1, 1, 450, 62, 2, 0.8, 15, 90],
+  ['samosa', 'Samosa (1)', 'Outside Food', 'treat', 's', 'a', 60, 308, 5, 32, 18, 3, 1.5, 420, 42, 4, 1.5, 25, 250],
+  ['vada', 'Medu vada (1)', 'Outside Food', 'treat', 'bs', 's', 50, 290, 9, 30, 15, 4, 1, 400, 44, 1, 2, 40, 200],
+  ['mirchi_bajji', 'Mirchi bajji', 'Outside Food', 'treat', 's', 's', 80, 220, 4, 22, 13, 3, 3, 400, 55, 40, 1.5, 30, 250],
+  ['pani_puri', 'Pani puri', 'Outside Food', 'treat', 's', 'a', 100, 280, 5, 40, 11, 3, 4, 500, 40, 5, 1.5, 30, 200],
+  ['pav_bhaji', 'Pav bhaji', 'Outside Food', 'treat', 'ms', 'n', 300, 200, 4.5, 25, 9.5, 3.5, 4, 520, 58, 12, 1.3, 40, 280],
+  ['chips', 'Potato chips', 'Outside Food', 'treat', 's', 'a', 30, 536, 7, 53, 35, 4.4, 0.3, 525, 2, 20, 1.6, 24, 1275],
+  ['ice_cream', 'Ice cream (vanilla)', 'Outside Food', 'treat', 's', 'a', 100, 207, 3.5, 23.6, 11, 0.7, 21, 80, 61, 0.6, 0.1, 128, 199],
+  ['gulab_jamun', 'Gulab jamun (1)', 'Outside Food', 'treat', 's', 'a', 50, 380, 5, 52, 17, 0.5, 40, 80, 25, 0, 1, 100, 90],
+  ['cake', 'Cake slice', 'Outside Food', 'treat', 's', 'a', 80, 370, 4.5, 50, 17, 1, 35, 300, 25, 0, 1.2, 50, 100],
+  ['doughnut', 'Doughnut', 'Outside Food', 'treat', 's', 'i', 60, 452, 4.9, 51, 25, 1.7, 23, 350, 21, 0, 2.2, 50, 100],
+];
+
+export const NUTRIENT_KEYS = ['kcal', 'p', 'c', 'f', 'fib', 'sug', 'na', 'w', 'vc', 'fe', 'ca', 'k'];
+
+export const BASE_FOODS = ROWS.map((r) => {
+  const [id, name, cat, role, meals, region, serving, ...vals] = r;
+  const per100 = {};
+  NUTRIENT_KEYS.forEach((k, i) => (per100[k] = vals[i]));
+  return { id, name, cat, role, meals, region, serving, per100 };
+});
+
+export const CATEGORIES = [
+  'Proteins', 'Seafood', 'Curries', 'Staples', 'Veggies', 'Fruits',
+  'Dairy', 'Nuts & Seeds', 'Snacks', 'Drinks', 'Outside Food', 'My Foods',
+];
+
+===== FILE: src/nutrition.js =====
+import { NUTRIENT_KEYS } from './data/foods.js';
+
+// Nutrients shown on Stats. `limit: true` means the target is a ceiling (lower is better).
+export const NUTRIENTS = [
+  { k: 'p', label: 'Protein', unit: 'g', color: '#BFE3B4' },
+  { k: 'c', label: 'Carbs', unit: 'g', color: '#C9E6F7' },
+  { k: 'fib', label: 'Fiber', unit: 'g', color: '#D7EFC9' },
+  { k: 'f', label: 'Healthy fats', unit: 'g', color: '#AFC2D6' },
+  { k: 'sug', label: 'Sugars', unit: 'g', color: '#F5CFDC', limit: true },
+  { k: 'na', label: 'Sodium', unit: 'mg', color: '#F2DCE5', limit: true },
+  { k: 'water', label: 'Water', unit: 'ml', color: '#BFE0F5' },
+];
+
+export const MICROS = [
+  { k: 'vc', label: 'Vitamin C', unit: 'mg', color: '#D7EFC9' },
+  { k: 'fe', label: 'Iron', unit: 'mg', color: '#AFC2D6' },
+  { k: 'ca', label: 'Calcium', unit: 'mg', color: '#C9E6F7' },
+  { k: 'k', label: 'Potassium', unit: 'mg', color: '#F5CFDC' },
+];
+
+export const emptyTotals = () => {
+  const t = {};
+  NUTRIENT_KEYS.forEach((k) => (t[k] = 0));
+  return t;
+};
+
+// Nutrition for `grams` of a food (values in the food are per 100 g).
+export function calc(food, grams) {
+  const out = emptyTotals();
+  if (!food) return out;
+  const f = (Number(grams) || 0) / 100;
+  NUTRIENT_KEYS.forEach((k) => (out[k] = (food.per100[k] || 0) * f));
+  return out;
+}
+
+export function add(a, b) {
+  const out = { ...a };
+  NUTRIENT_KEYS.forEach((k) => (out[k] = (a[k] || 0) + (b[k] || 0)));
+  return out;
+}
+
+export function sumItems(items) {
+  return items.reduce((acc, it) => add(acc, it.n || emptyTotals()), emptyTotals());
+}
+
+export function dayTotals(day) {
+  const t = (day?.entries || []).reduce((acc, e) => add(acc, sumItems(e.items)), emptyTotals());
+  t.water = day?.water || 0;
+  return t;
+}
+
+export const round = (v, d = 0) => {
+  const m = Math.pow(10, d);
+  return Math.round((Number(v) || 0) * m) / m;
+};
+
+export const fmt = (v, unit) => {
+  const n = Number(v) || 0;
+  const s = n >= 100 ? String(Math.round(n)) : String(round(n, 1));
+  return unit ? `${s} ${unit}` : s;
+};
+
+// Sensible starting targets from body stats (user can edit all of them).
+export function suggestTargets({ weightKg }) {
+  const w = Number(weightKg) || 65;
+  return {
+    p: Math.round(w * 1.4),
+    c: 220,
+    fib: 30,
+    f: 60,
+    sug: 30,
+    na: 2000,
+    water: Math.round((w * 35) / 250) * 250,
+    vc: 90,
+    fe: 12,
+    ca: 1000,
+    k: 3500,
+  };
+}
+
+export const targetKcal = (t) => Math.round((t.p || 0) * 4 + (t.c || 0) * 4 + (t.f || 0) * 9);
+
+// ---------- Time helpers (respect the user's saved timezone) ----------
+function partsIn(tz, date = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz || undefined,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'long',
+    }).formatToParts(date);
+    const g = (t) => parts.find((p) => p.type === t)?.value;
+    return {
+      y: g('year'), m: g('month'), d: g('day'),
+      hour: Number(g('hour')) % 24, minute: Number(g('minute')), weekday: g('weekday'),
+    };
+  } catch (e) {
+    const pad = (n) => String(n).padStart(2, '0');
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    return {
+      y: String(date.getFullYear()), m: pad(date.getMonth() + 1), d: pad(date.getDate()),
+      hour: date.getHours(), minute: date.getMinutes(), weekday: days[date.getDay()],
+    };
+  }
+}
+
+export const nowParts = (tz) => partsIn(tz);
+export const dateKey = (tz, date) => {
+  const p = partsIn(tz, date);
+  return `${p.y}-${p.m}-${p.d}`;
+};
+export const timeLabel = (tz, date) => {
+  const p = partsIn(tz, date);
+  return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+};
+
+export function greeting(hour) {
+  if (hour < 5) return 'Good Night';
+  if (hour < 12) return 'Good Morning';
+  if (hour < 17) return 'Good Afternoon';
+  return 'Good Evening';
+}
+
+export const SLOTS = [
+  { k: 'breakfast', label: 'Breakfast' },
+  { k: 'lunch', label: 'Lunch' },
+  { k: 'snacks', label: 'Snacks' },
+  { k: 'dinner', label: 'Dinner' },
+];
+
+export function slotForHour(h) {
+  if (h < 11) return 'breakfast';
+  if (h < 16) return 'lunch';
+  if (h < 19) return 'snacks';
+  return 'dinner';
+}
+
+export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+export function shiftDateKey(key, delta) {
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+export function prettyDate(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1];
+  const wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dt.getUTCDay()];
+  return `${wd}, ${d} ${mon} ${y}`;
+}
+
+===== FILE: src/planner.js =====
+import { DAYS, calc } from './nutrition.js';
+
+const SOUTH = ['andhra', 'telangana', 'hyderabad', 'vizag', 'visakhapatnam', 'vijayawada', 'guntur', 'nellore',
+  'tirupati', 'warangal', 'kurnool', 'kakinada', 'rajahmundry', 'tamil', 'chennai', 'madurai', 'coimbatore',
+  'kerala', 'kochi', 'trivandrum', 'karnataka', 'bangalore', 'bengaluru', 'mysore', 'mangalore', 'pondicherry'];
+const NORTH = ['punjab', 'delhi', 'haryana', 'uttar', 'lucknow', 'rajasthan', 'jaipur', 'gujarat', 'ahmedabad',
+  'bihar', 'patna', 'madhya', 'bhopal', 'indore', 'himachal', 'uttarakhand', 'kashmir', 'jammu', 'chandigarh',
+  'maharashtra', 'mumbai', 'pune', 'nagpur', 'bengal', 'kolkata', 'odisha', 'assam'];
+const INDIA = ['india', ...SOUTH, ...NORTH];
+
+// Works out the culinary background: 's' South Indian, 'n' North Indian, 'i' international.
+export function detectRegion(nativePlace = '', currentPlace = '') {
+  const t = `${nativePlace}`.toLowerCase();
+  if (SOUTH.some((w) => t.includes(w))) return 's';
+  if (NORTH.some((w) => t.includes(w))) return 'n';
+  if (INDIA.some((w) => t.includes(w))) return 'n';
+  const c = `${currentPlace}`.toLowerCase();
+  if (SOUTH.some((w) => c.includes(w))) return 's';
+  if (INDIA.some((w) => c.includes(w))) return 'n';
+  return t || c ? 'i' : 'a';
+}
+
+const REGION_DEFAULTS = {
+  s: ['idli', 'dosa', 'pesarattu', 'upma', 'egg', 'omelette', 'rice_white', 'chapati', 'ragi_mudde', 'curd_rice',
+    'chicken_curry', 'fish_curry', 'mutton_curry', 'dal', 'sambar', 'egg_curry', 'chicken_fry', 'prawn_curry',
+    'cabbage_poriyal', 'beans_poriyal', 'spinach', 'salad', 'curd', 'buttermilk', 'guava', 'banana', 'papaya',
+    'almonds', 'sundal', 'sprouts', 'milk_toned'],
+  n: ['poha', 'upma', 'omelette', 'egg', 'oats', 'chapati', 'rice_white', 'jowar_roti', 'dal', 'rajma', 'chole',
+    'chicken_curry', 'tandoori_chicken', 'palak_paneer', 'paneer', 'fish_curry', 'mixed_veg', 'bhindi', 'salad',
+    'curd', 'buttermilk', 'guava', 'apple', 'banana', 'papaya', 'almonds', 'roasted_chana', 'makhana', 'milk_toned'],
+  i: ['oats', 'omelette', 'egg', 'greek_yogurt', 'bread_ww', 'muesli', 'rice_brown', 'quinoa', 'pasta', 'potato',
+    'chicken_breast', 'salmon', 'tuna', 'fish_grilled', 'tofu', 'lamb_chops', 'broccoli', 'salad', 'spinach',
+    'mushroom', 'apple', 'banana', 'blueberries', 'kiwi', 'almonds', 'walnuts', 'milk_toned', 'avocado'],
+};
+REGION_DEFAULTS.a = REGION_DEFAULTS.n;
+
+export const regionDefaults = (region) => REGION_DEFAULTS[region] || REGION_DEFAULTS.a;
+
+const pick = (pool, i) => (pool.length ? pool[((i % pool.length) + pool.length) % pool.length] : null);
+
+// Builds a 7-day plan: { Monday: { breakfast: [{foodId, grams}], lunch, snacks, dinner }, ... }
+export function generatePlan({ foods, regularIds, targets, region }) {
+  const byId = Object.fromEntries(foods.map((f) => [f.id, f]));
+  const chosen = (regularIds || []).map((id) => byId[id]).filter(Boolean);
+  const fallback = regionDefaults(region).map((id) => byId[id]).filter(Boolean);
+
+  // Pool = the user's foods, topped up with regional defaults where a role is missing.
+  const pool = (filterFn) => {
+    const mine = chosen.filter(filterFn);
+    return mine.length ? mine : fallback.filter(filterFn);
+  };
+  const breakfastBase = pool((f) => f.role === 'breakfast' || (f.meals.includes('b') && f.role === 'protein'));
+  const breakfastSide = pool((f) => f.meals.includes('b') && ['fruit', 'dairy', 'drink', 'protein'].includes(f.role));
+  const grains = pool((f) => f.role === 'grain');
+  const proteins = pool((f) => f.role === 'protein' && f.meals.includes('m'));
+  const vegs = pool((f) => f.role === 'veg');
+  const snacks = pool((f) => ['fruit', 'snack', 'dairy'].includes(f.role) && f.meals.includes('s'));
+
+  const item = (f, g) => (f ? { foodId: f.id, grams: g ?? f.serving } : null);
+  const plan = {};
+
+  DAYS.forEach((day, d) => {
+    const bBase = pick(breakfastBase, d);
+    let bSide = pick(breakfastSide, d * 2 + 1);
+    if (bSide && bBase && bSide.id === bBase.id) bSide = pick(breakfastSide, d * 2 + 2);
+
+    const lunchP = pick(proteins, d);
+    let dinnerP = pick(proteins, d + Math.max(1, Math.floor(proteins.length / 2)));
+    if (dinnerP && lunchP && dinnerP.id === lunchP.id && proteins.length > 1) dinnerP = pick(proteins, d + 1);
+
+    const s1 = pick(snacks, d);
+    let s2 = pick(snacks, d + 3);
+    if (s2 && s1 && s2.id === s1.id) s2 = null;
+
+    plan[day] = {
+      breakfast: [item(bBase), item(bSide)].filter(Boolean),
+      lunch: [item(pick(grains, d)), item(lunchP), item(pick(vegs, d))].filter(Boolean),
+      snacks: [item(s1), item(s2)].filter(Boolean),
+      dinner: [item(pick(grains, d + 2)), item(dinnerP), item(pick(vegs, d + 3))].filter(Boolean),
+    };
+    scaleDay(plan[day], byId, targets);
+  });
+  return plan;
+}
+
+const round10 = (g) => Math.max(10, Math.round(g / 10) * 10);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+// Nudges portion sizes so a day lands near the protein and carb targets.
+function scaleDay(day, byId, targets) {
+  if (!targets) return;
+  const all = [...day.breakfast, ...day.lunch, ...day.snacks, ...day.dinner];
+  const tot = (key, filter) => all.filter(filter).reduce((s, it) => s + calc(byId[it.foodId], it.grams)[key], 0);
+
+  const isMainProtein = (it) => byId[it.foodId]?.role === 'protein' && (day.lunch.includes(it) || day.dinner.includes(it));
+  const pMain = tot('p', isMainProtein);
+  const pRest = tot('p', (it) => !isMainProtein(it));
+  if (targets.p && pMain > 0) {
+    const f = clamp((targets.p - pRest) / pMain, 0.6, 1.8);
+    all.filter(isMainProtein).forEach((it) => (it.grams = round10(it.grams * f)));
+  }
+
+  const isGrain = (it) => byId[it.foodId]?.role === 'grain';
+  const cGrain = tot('c', isGrain);
+  const cRest = tot('c', (it) => !isGrain(it));
+  if (targets.c && cGrain > 0) {
+    const f = clamp((targets.c - cRest) / cGrain, 0.6, 2.2);
+    all.filter(isGrain).forEach((it) => (it.grams = round10(it.grams * f)));
+  }
+}
+
+// Every distinct food that appears anywhere in the plan (for "Eat by mood").
+export function planFoods(plan) {
+  const map = new Map();
+  Object.values(plan || {}).forEach((day) =>
+    Object.values(day).forEach((slot) =>
+      slot.forEach((it) => { if (!map.has(it.foodId)) map.set(it.foodId, it.grams); })));
+  return [...map.entries()].map(([foodId, grams]) => ({ foodId, grams }));
+}
+
+===== FILE: src/screens/Home.js =====
+import React, { useMemo, useState } from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { Bar, Btn, Card, Chip, Divider, Row, Sheet, Stepper, Txt } from '../components/ui';
+import { FoodPicker, NutriLine, PortionSheet, QuickEntry } from '../components/food';
+import { C, SLOT_COLOR } from '../theme';
+import { SLOTS, calc, dayTotals, fmt, greeting, nowParts, slotForHour, sumItems, targetKcal } from '../nutrition';
+import { planFoods } from '../planner';
+import { useStore } from '../store';
+
+export default function Home({ goTo }) {
+  const { profile, plan, foodById, today, tz, logMeal, addWater, undoWater } = useStore();
+  const now = nowParts(tz);
+  const [slot, setSlot] = useState(slotForHour(now.hour));
+  const [tweak, setTweak] = useState(null); // array of {foodId, grams}
+  const [flow, setFlow] = useState(null); // 'mood' | 'cheat'
+  const [portion, setPortion] = useState(null); // { food, grams, mode }
+  const [quick, setQuick] = useState(false);
+  const [toast, setToast] = useState('');
+
+  const scheduled = plan?.[now.weekday]?.[slot] || [];
+  const totals = dayTotals(today);
+  const t = profile.targets;
+  const loggedHere = today.entries.filter((e) => e.slot === slot);
+  const moodIds = useMemo(() => planFoods(plan).map((x) => x.foodId), [plan]);
+  const moodGrams = useMemo(() => Object.fromEntries(planFoods(plan).map((x) => [x.foodId, x.grams])), [plan]);
+
+  const flash = (m) => { setToast(m); setTimeout(() => setToast(''), 2200); };
+
+  const logPlanned = async (items) => {
+    await logMeal({ slot, mode: 'plan', items });
+    setTweak(null);
+    flash(`${SLOTS.find((s) => s.k === slot).label} logged ✓`);
+  };
+
+  return (
+    <View style={{ flex: 1 }}>
+    <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 120 }}>
+      <Txt v="small" style={{ marginTop: 8 }}>{now.weekday} · {profile.city || profile.timezone}</Txt>
+      <Txt v="h1" style={{ marginTop: 4 }}>{greeting(now.hour)},</Txt>
+      <Txt v="h1" style={{ marginBottom: 18 }}>{profile.name}</Txt>
+
+      {/* Day at a glance */}
+      <Card onPress={() => goTo('stats')}>
+        <Row style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+          <Txt v="h3">Today</Txt>
+          <Txt v="small">{Math.round(totals.kcal)} / {targetKcal(t)} kcal  ›</Txt>
+        </Row>
+        {[['Protein', 'p', C.green, 'g'], ['Carbs', 'c', C.sky, 'g'], ['Fiber', 'fib', C.green, 'g']].map(([l, k, col, u]) => (
+          <View key={k} style={{ marginBottom: 8 }}>
+            <Row style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+              <Txt v="small" style={{ color: C.black }}>{l}</Txt>
+              <Txt v="small">{fmt(totals[k])} / {t[k]} {u}</Txt>
+            </Row>
+            <Bar value={totals[k]} target={t[k]} color={col} />
+          </View>
+        ))}
+      </Card>
+
+      {/* Mode 1: follow the chart */}
+      <Row style={{ flexWrap: 'wrap', marginBottom: 4 }}>
+        {SLOTS.map((s) => <Chip key={s.k} label={s.label} active={slot === s.k} color={SLOT_COLOR[s.k]} onPress={() => setSlot(s.k)} />)}
+      </Row>
+      <Card color={SLOT_COLOR[slot]}>
+        <Txt v="small" style={{ color: C.black }}>Scheduled · {now.weekday}</Txt>
+        <Txt v="h2" style={{ marginBottom: 10 }}>{SLOTS.find((s) => s.k === slot).label}</Txt>
+        {scheduled.length ? scheduled.map((it, i) => (
+          <Row key={i} style={{ justifyContent: 'space-between', paddingVertical: 4 }}>
+            <Txt style={{ flex: 1 }}>{foodById[it.foodId]?.name || 'Removed food'}</Txt>
+            <Txt style={{ fontWeight: '700' }}>{it.grams} g</Txt>
+          </Row>
+        )) : <Txt v="small" style={{ color: C.black }}>Nothing planned. Add items in the Plan tab.</Txt>}
+        {scheduled.length > 0 && (
+          <NutriLine style={{ marginTop: 8, color: '#333' }}
+            n={sumItems(scheduled.map((it) => ({ n: calc(foodById[it.foodId], it.grams) })))} />
+        )}
+        {loggedHere.length > 0 && (
+          <Txt v="small" style={{ marginTop: 8, color: C.black }}>✓ {loggedHere.length} log{loggedHere.length > 1 ? 's' : ''} for this meal today</Txt>
+        )}
+        <Row style={{ marginTop: 14, gap: 10 }}>
+          <Btn title="Eat as planned" disabled={!scheduled.length} onPress={() => logPlanned(scheduled)} style={{ flex: 1.4 }} />
+          <Btn kind="outline" title="Tweak" disabled={!scheduled.length} onPress={() => setTweak(scheduled.map((x) => ({ ...x })))} style={{ flex: 1 }} />
+        </Row>
+      </Card>
+
+      {/* Modes 2 & 3 */}
+      <Row style={{ gap: 12 }}>
+        <Card color={C.sky} flex={1} onPress={() => setFlow('mood')}>
+          <Txt v="h3">Eat by mood</Txt>
+          <Txt v="small" style={{ color: '#333', marginTop: 4 }}>Pick anything else from your plan</Txt>
+        </Card>
+        <Card color={C.pink} flex={1} onPress={() => setFlow('cheat')}>
+          <Txt v="h3">Cheat meal</Txt>
+          <Txt v="small" style={{ color: '#333', marginTop: 4 }}>Off-plan? Track it honestly</Txt>
+        </Card>
+      </Row>
+
+      {/* Water */}
+      <Card>
+        <Row style={{ justifyContent: 'space-between' }}>
+          <View>
+            <Txt v="small">Water</Txt>
+            <Txt v="h2">{(today.water / 1000).toFixed(2)} L <Txt v="small">/ {(t.water / 1000).toFixed(1)} L</Txt></Txt>
+          </View>
+          <Btn kind="outline" small title="Undo" disabled={!today.waterLog?.length} onPress={undoWater} />
+        </Row>
+        <View style={{ marginVertical: 12 }}><Bar value={today.water} target={t.water} color={C.sky} /></View>
+        <Row style={{ gap: 10 }}>
+          <Btn kind="pastel" color={C.sky} title="+250 ml" onPress={() => addWater(250)} style={{ flex: 1 }} />
+          <Btn kind="pastel" color={C.blue} title="+500 ml" onPress={() => addWater(500)} style={{ flex: 1 }} />
+        </Row>
+      </Card>
+    </ScrollView>
+
+      {toast ? <View style={st.toast}><Txt style={{ color: C.white, fontWeight: '700' }}>{toast}</Txt></View> : null}
+
+      {/* Tweak planned portions */}
+      <Sheet visible={!!tweak} onClose={() => setTweak(null)} title="Adjust portions"
+        footer={<Btn title="Log meal" onPress={() => logPlanned(tweak.filter((x) => x.grams > 0))} />}>
+        {(tweak || []).map((it, i) => (
+          <View key={i} style={{ marginBottom: 14 }}>
+            <Txt style={{ fontWeight: '600', marginBottom: 6 }}>{foodById[it.foodId]?.name}</Txt>
+            <Stepper value={it.grams} onChange={(g) => setTweak((a) => a.map((x, j) => (j === i ? { ...x, grams: g } : x)))} />
+          </View>
+        ))}
+        {tweak && <><Divider /><NutriLine n={sumItems(tweak.map((it) => ({ n: calc(foodById[it.foodId], it.grams) })))} /></>}
+      </Sheet>
+
+      {/* Mood: any food from the diet chart */}
+      <FoodPicker visible={flow === 'mood'} ids={moodIds} title="What do you feel like?" onClose={() => setFlow(null)}
+        onPick={(f) => { setFlow(null); setPortion({ food: f, grams: moodGrams[f.id], mode: 'mood' }); }} />
+
+      {/* Cheat: whole database or quick estimate */}
+      <FoodPicker visible={flow === 'cheat'} title="Cheat meal" onClose={() => setFlow(null)}
+        extra={<Btn kind="pastel" color={C.pink} title="Quick estimate (manual)" onPress={() => { setFlow(null); setQuick(true); }} style={{ marginBottom: 14 }} />}
+        onPick={(f) => { setFlow(null); setPortion({ food: f, mode: 'cheat' }); }} />
+
+      <PortionSheet visible={!!portion} food={portion?.food} initialGrams={portion?.grams} onClose={() => setPortion(null)}
+        onConfirm={async (g) => {
+          await logMeal({ slot, mode: portion.mode, items: [{ foodId: portion.food.id, grams: g }] });
+          flash(portion.mode === 'cheat' ? 'Cheat meal tracked — no guilt ✓' : 'Logged ✓');
+          setPortion(null);
+        }} />
+
+      <QuickEntry visible={quick} onClose={() => setQuick(false)} onDone={async (item) => {
+        await logMeal({ slot, mode: 'cheat', items: [item] });
+        setQuick(false);
+        flash('Cheat meal tracked ✓');
+      }} />
+    </View>
+  );
+}
+
+const st = StyleSheet.create({
+  toast: { position: 'absolute', top: 20, left: 20, right: 20, backgroundColor: C.black, borderRadius: 16, padding: 14, alignItems: 'center' },
+});
+
+===== FILE: src/screens/Onboarding.js =====
+import React, { useEffect, useRef, useState } from 'react';
+import { Animated, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Btn, Chip, Field, Row, Txt } from '../components/ui';
+import { QuickEntry } from '../components/food';
+import { C } from '../theme';
+import { CATEGORIES } from '../data/foods';
+import { suggestTargets, targetKcal } from '../nutrition';
+import { detectRegion, regionDefaults } from '../planner';
+import { useStore } from '../store';
+
+const deviceTz = () => {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'; } catch (e) { return 'Asia/Kolkata'; }
+};
+const TZ = ['Asia/Kolkata', 'Asia/Dubai', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney'];
+
+export const TARGET_FIELDS = [
+  ['p', 'Protein (g)'], ['c', 'Carbs (g)'], ['fib', 'Fiber (g)'], ['f', 'Healthy fats (g)'],
+  ['sug', 'Sugars max (g)'], ['na', 'Sodium max (mg)'], ['water', 'Water (ml)'],
+];
+export const MICRO_FIELDS = [['vc', 'Vitamin C (mg)'], ['fe', 'Iron (mg)'], ['ca', 'Calcium (mg)'], ['k', 'Potassium (mg)']];
+
+export function TargetsForm({ targets, onChange, weightKg }) {
+  const set = (k, v) => onChange({ ...targets, [k]: Number(v.replace(/[^0-9.]/g, '')) || 0 });
+  return (
+    <View>
+      <Btn kind="pastel" color={C.sky} small title="Suggest from my weight" onPress={() => onChange(suggestTargets({ weightKg }))} style={{ alignSelf: 'flex-start', marginBottom: 14 }} />
+      <View style={st.grid}>
+        {TARGET_FIELDS.map(([k, l]) => (
+          <Field key={k} style={st.half} label={l} keyboardType="numeric" value={String(targets[k] ?? '')} onChangeText={(v) => set(k, v)} />
+        ))}
+      </View>
+      <Txt v="small" style={{ marginBottom: 12 }}>Salt tip: 5 g salt ≈ 2000 mg sodium. Daily energy from these macros ≈ {targetKcal(targets)} kcal.</Txt>
+      <Txt v="h3" style={{ marginBottom: 10 }}>Micronutrients</Txt>
+      <View style={st.grid}>
+        {MICRO_FIELDS.map(([k, l]) => (
+          <Field key={k} style={st.half} label={l} keyboardType="numeric" value={String(targets[k] ?? '')} onChangeText={(v) => set(k, v)} />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+export function FoodSelector({ selected, onChange }) {
+  const { foods } = useStore();
+  const [quick, setQuick] = useState(false);
+  const toggle = (id) => onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
+  return (
+    <View>
+      <Btn kind="outline" small title="+ Add a food that's not listed" onPress={() => setQuick(true)} style={{ alignSelf: 'flex-start', marginBottom: 16 }} />
+      {CATEGORIES.filter((c) => c !== 'Outside Food').map((cat) => {
+        const list = foods.filter((f) => f.cat === cat);
+        if (!list.length) return null;
+        return (
+          <View key={cat} style={{ marginBottom: 14 }}>
+            <Txt v="h3" style={{ marginBottom: 8 }}>{cat}</Txt>
+            <Row style={{ flexWrap: 'wrap' }}>
+              {list.map((f) => <Chip key={f.id} label={f.name} active={selected.includes(f.id)} onPress={() => toggle(f.id)} />)}
+            </Row>
+          </View>
+        );
+      })}
+      <QuickEntry visible={quick} saveDefault title="Add my food" onClose={() => setQuick(false)}
+        onDone={(r) => { setQuick(false); if (r.foodId) onChange([...selected, r.foodId]); }} />
+    </View>
+  );
+}
+
+export default function Onboarding() {
+  const { completeOnboarding } = useStore();
+  const [step, setStep] = useState(0);
+  const [p, setP] = useState({
+    name: '', age: '', heightCm: '', weightKg: '', city: '', country: '', timezone: deviceTz(), nativePlace: '',
+    targets: suggestTargets({ weightKg: 65 }), regularIds: [],
+  });
+  const [touchedTargets, setTouchedTargets] = useState(false);
+  const [touchedFoods, setTouchedFoods] = useState(false);
+  const fade = useRef(new Animated.Value(1)).current;
+  const set = (k) => (v) => setP((x) => ({ ...x, [k]: v }));
+
+  const go = (n) => {
+    Animated.timing(fade, { toValue: 0, duration: 140, useNativeDriver: true }).start(() => {
+      setStep(n);
+      Animated.timing(fade, { toValue: 1, duration: 220, useNativeDriver: true }).start();
+    });
+  };
+
+  // When entering later steps, pre-fill smart defaults (only until the user edits them).
+  useEffect(() => {
+    if (step === 3 && !touchedTargets) setP((x) => ({ ...x, targets: suggestTargets({ weightKg: x.weightKg }) }));
+    if (step === 4 && !touchedFoods) {
+      const region = detectRegion(p.nativePlace, `${p.city} ${p.country}`);
+      setP((x) => ({ ...x, regularIds: regionDefaults(region).slice(0, 18) }));
+    }
+  }, [step]);
+
+  const finish = () => {
+    const region = detectRegion(p.nativePlace, `${p.city} ${p.country}`);
+    completeOnboarding({
+      ...p, region, age: Number(p.age) || null, heightCm: Number(p.heightCm) || null, weightKg: Number(p.weightKg) || null,
+      name: p.name.trim() || 'Friend',
+    });
+  };
+
+  const steps = [
+    {
+      title: 'Eat well,\nsimply.',
+      sub: 'A private diet tracker that lives only on your phone. Let’s set it up once — it takes two minutes.',
+      body: null,
+      ok: true,
+    },
+    {
+      title: 'About you',
+      sub: 'Used for greetings and smart target suggestions.',
+      body: (
+        <View>
+          <Field label="Name" placeholder="Your name" value={p.name} onChangeText={set('name')} />
+          <View style={st.grid}>
+            <Field style={st.third} label="Age" keyboardType="numeric" value={p.age} onChangeText={set('age')} />
+            <Field style={st.third} label="Height (cm)" keyboardType="numeric" value={p.heightCm} onChangeText={set('heightCm')} />
+            <Field style={st.third} label="Weight (kg)" keyboardType="numeric" value={p.weightKg} onChangeText={set('weightKg')} />
+          </View>
+        </View>
+      ),
+      ok: p.name.trim().length > 0,
+    },
+    {
+      title: 'Where you are\n& where you’re from',
+      sub: 'Your native place shapes the dishes in your plan.',
+      body: (
+        <View>
+          <View style={st.grid}>
+            <Field style={st.half} label="Current city" placeholder="Hyderabad" value={p.city} onChangeText={set('city')} />
+            <Field style={st.half} label="Country" placeholder="India" value={p.country} onChangeText={set('country')} />
+          </View>
+          <Txt v="small" style={{ color: C.black, fontWeight: '600', marginBottom: 6 }}>Timezone</Txt>
+          <Row style={{ flexWrap: 'wrap' }}>
+            {[...new Set([deviceTz(), ...TZ])].map((z) => (
+              <Chip key={z} label={z.replace('_', ' ')} active={p.timezone === z} color={C.sky} onPress={() => set('timezone')(z)} />
+            ))}
+          </Row>
+          <Field placeholder="Or type e.g. Europe/Berlin" value={p.timezone} onChangeText={set('timezone')} autoCapitalize="none" />
+          <Field label="Native place" placeholder="e.g. Guntur, Andhra Pradesh" value={p.nativePlace} onChangeText={set('nativePlace')}
+            hint="Helps pick familiar staples (rice & curries, rotis, etc.)." />
+        </View>
+      ),
+      ok: true,
+    },
+    {
+      title: 'Daily targets',
+      sub: 'Pre-filled from your weight. Change anything.',
+      body: <TargetsForm targets={p.targets} weightKg={p.weightKg} onChange={(t) => { setTouchedTargets(true); set('targets')(t); }} />,
+      ok: true,
+    },
+    {
+      title: 'Foods you\nregularly eat',
+      sub: 'Your 7-day plan is built from these. Tap to select.',
+      body: <FoodSelector selected={p.regularIds} onChange={(ids) => { setTouchedFoods(true); set('regularIds')(ids); }} />,
+      ok: p.regularIds.length >= 3,
+    },
+  ];
+  const cur = steps[step];
+  const last = step === steps.length - 1;
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <Row style={{ paddingHorizontal: 24, paddingTop: 12 }}>
+          {steps.map((_, i) => (
+            <View key={i} style={[st.dot, { backgroundColor: i <= step ? C.black : C.line, flex: i === step ? 2 : 1 }]} />
+          ))}
+        </Row>
+        <Animated.View style={{ flex: 1, opacity: fade }}>
+          <ScrollView contentContainerStyle={{ padding: 24, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+            {step === 0 && <View style={st.blobs}><View style={[st.blob, { backgroundColor: C.green }]} /><View style={[st.blob, { backgroundColor: C.sky, marginLeft: -24 }]} /><View style={[st.blob, { backgroundColor: C.pink, marginLeft: -24 }]} /></View>}
+            <Txt v="h1" style={{ marginBottom: 8 }}>{cur.title}</Txt>
+            <Txt v="small" style={{ fontSize: 15, marginBottom: 24 }}>{cur.sub}</Txt>
+            {cur.body}
+          </ScrollView>
+        </Animated.View>
+        <Row style={{ padding: 20, gap: 10 }}>
+          {step > 0 && <Btn kind="outline" title="Back" onPress={() => go(step - 1)} style={{ flex: 1 }} />}
+          <Btn title={step === 0 ? 'Get started' : last ? 'Build my plan' : 'Continue'} disabled={!cur.ok}
+            onPress={() => (last ? finish() : go(step + 1))} style={{ flex: 2 }} />
+        </Row>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+const st = StyleSheet.create({
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+  half: { width: '48%' },
+  third: { width: '31%' },
+  dot: { height: 5, borderRadius: 3, marginRight: 6 },
+  blobs: { flexDirection: 'row', marginTop: 30, marginBottom: 30 },
+  blob: { width: 72, height: 72, borderRadius: 36, borderWidth: 2, borderColor: C.black },
+});
+
+===== FILE: src/screens/Plan.js =====
+import React, { useState } from 'react';
+import { Pressable, ScrollView, View } from 'react-native';
+import { confirm } from '../confirm';
+import { Btn, Card, Chip, Divider, Row, Sheet, Stepper, Txt } from '../components/ui';
+import { FoodPicker, NutriLine } from '../components/food';
+import { C, SLOT_COLOR } from '../theme';
+import { DAYS, SLOTS, calc, nowParts, sumItems } from '../nutrition';
+import { useStore } from '../store';
+
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+export default function Plan() {
+  const { plan, savePlan, regeneratePlan, foodById, tz } = useStore();
+  const [day, setDay] = useState(nowParts(tz).weekday);
+  const [edit, setEdit] = useState(null); // { slot, index }
+  const [picker, setPicker] = useState(null); // { slot, index|null }  null index = add
+  const [moveSlot, setMoveSlot] = useState(null); // slot key
+
+  const slots = plan?.[day] || {};
+  const update = (fn) => { const p = clone(plan); fn(p); savePlan(p); };
+  const item = edit ? slots[edit.slot]?.[edit.index] : null;
+  const dayItems = SLOTS.flatMap((s) => slots[s.k] || []);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 120 }}>
+        <Row style={{ justifyContent: 'space-between', marginTop: 8 }}>
+          <Txt v="h1">Diet chart</Txt>
+          <Btn kind="outline" small title="Rebuild" onPress={() =>
+            confirm('Rebuild the whole week?', 'Your edits to the chart will be replaced with a fresh plan.', 'Rebuild', () => regeneratePlan(), true)} />
+        </Row>
+        <Txt v="small" style={{ marginBottom: 14 }}>Tap any item to change grams, swap it, or move it to another day.</Txt>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+          {DAYS.map((d) => <Chip key={d} label={d.slice(0, 3)} active={d === day} onPress={() => setDay(d)} />)}
+        </ScrollView>
+
+        <Card>
+          <Txt v="h3">{day}</Txt>
+          <NutriLine style={{ marginTop: 4 }} n={sumItems(dayItems.map((it) => ({ n: calc(foodById[it.foodId], it.grams) })))} />
+        </Card>
+
+        {SLOTS.map((s) => (
+          <Card key={s.k} color={SLOT_COLOR[s.k]}>
+            <Row style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <Txt v="h3">{s.label}</Txt>
+              <Row style={{ gap: 8 }}>
+                <Btn kind="outline" small title="⇄ Day" onPress={() => setMoveSlot(s.k)} />
+                <Btn small title="+ Add" onPress={() => setPicker({ slot: s.k, index: null })} />
+              </Row>
+            </Row>
+            {(slots[s.k] || []).map((it, i) => (
+              <Pressable key={i} onPress={() => setEdit({ slot: s.k, index: i })}
+                style={({ pressed }) => ({ paddingVertical: 10, borderTopWidth: i ? 1 : 0, borderTopColor: 'rgba(0,0,0,0.06)', opacity: pressed ? 0.6 : 1 })}>
+                <Row style={{ justifyContent: 'space-between' }}>
+                  <Txt style={{ flex: 1, fontWeight: '600' }}>{foodById[it.foodId]?.name || 'Removed food'}</Txt>
+                  <Txt style={{ fontWeight: '700' }}>{it.grams} g  ›</Txt>
+                </Row>
+                <NutriLine n={calc(foodById[it.foodId], it.grams)} style={{ color: '#444' }} />
+              </Pressable>
+            ))}
+            {!(slots[s.k] || []).length && <Txt v="small" style={{ color: '#444' }}>Empty — tap + Add.</Txt>}
+          </Card>
+        ))}
+      </ScrollView>
+
+      {/* Edit one item */}
+      <Sheet visible={!!item} onClose={() => setEdit(null)} title={item ? foodById[item.foodId]?.name || 'Item' : ''}>
+        {item && (
+          <View>
+            <Txt v="small" style={{ marginBottom: 6 }}>Portion</Txt>
+            <Stepper value={item.grams} onChange={(g) => update((p) => { p[day][edit.slot][edit.index].grams = g; })} />
+            <NutriLine style={{ marginTop: 10 }} n={calc(foodById[item.foodId], item.grams)} />
+            <Divider />
+            <Txt v="small" style={{ marginBottom: 8 }}>Move this item to {SLOTS.find((x) => x.k === edit.slot).label} on…</Txt>
+            <Row style={{ flexWrap: 'wrap' }}>
+              {DAYS.filter((d) => d !== day).map((d) => (
+                <Chip key={d} label={d.slice(0, 3)} color={C.sky} onPress={() => {
+                  update((p) => { const [m] = p[day][edit.slot].splice(edit.index, 1); p[d][edit.slot].push(m); });
+                  setEdit(null);
+                }} />
+              ))}
+            </Row>
+            <Divider />
+            <Row style={{ gap: 10 }}>
+              <Btn kind="pastel" color={C.green} title="Swap food" style={{ flex: 1 }} onPress={() => { setPicker({ ...edit }); setEdit(null); }} />
+              <Btn kind="outline" title="Remove" style={{ flex: 1 }} onPress={() => {
+                update((p) => { p[day][edit.slot].splice(edit.index, 1); });
+                setEdit(null);
+              }} />
+            </Row>
+          </View>
+        )}
+      </Sheet>
+
+      {/* Swap a whole meal slot with another day */}
+      <Sheet visible={!!moveSlot} onClose={() => setMoveSlot(null)} title="Swap this meal with…">
+        <Txt v="small" style={{ marginBottom: 10 }}>{day}’s {moveSlot} trades places with the chosen day’s {moveSlot}.</Txt>
+        <Row style={{ flexWrap: 'wrap' }}>
+          {DAYS.filter((d) => d !== day).map((d) => (
+            <Chip key={d} label={d} color={C.sky} onPress={() => {
+              update((p) => { const a = p[day][moveSlot]; p[day][moveSlot] = p[d][moveSlot]; p[d][moveSlot] = a; });
+              setMoveSlot(null);
+            }} />
+          ))}
+        </Row>
+      </Sheet>
+
+      <FoodPicker visible={!!picker} title={picker?.index == null ? 'Add to meal' : 'Swap with'} onClose={() => setPicker(null)}
+        onPick={(f) => {
+          update((p) => {
+            const arr = p[day][picker.slot];
+            if (picker.index == null) arr.push({ foodId: f.id, grams: f.serving });
+            else arr[picker.index] = { foodId: f.id, grams: f.serving };
+          });
+          setPicker(null);
+        }} />
+    </View>
+  );
+}
+
+===== FILE: src/screens/Profile.js =====
+import React, { useState } from 'react';
+import { Pressable, ScrollView, View } from 'react-native';
+import { confirm } from '../confirm';
+import { Btn, Card, Field, Row, Txt } from '../components/ui';
+import { FoodSelector, TargetsForm } from './Onboarding';
+import { C } from '../theme';
+import { detectRegion } from '../planner';
+import { useStore } from '../store';
+
+function Section({ title, color = C.white, children, open, onToggle }) {
+  return (
+    <Card color={color}>
+      <Pressable onPress={onToggle}>
+        <Row style={{ justifyContent: 'space-between' }}>
+          <Txt v="h3">{title}</Txt>
+          <Txt v="h3">{open ? '−' : '+'}</Txt>
+        </Row>
+      </Pressable>
+      {open ? <View style={{ marginTop: 16 }}>{children}</View> : null}
+    </Card>
+  );
+}
+
+export default function Profile() {
+  const { profile, saveProfile, regeneratePlan, customFoods, deleteCustomFood, resetAll } = useStore();
+  const [p, setP] = useState({ ...profile, age: String(profile.age ?? ''), heightCm: String(profile.heightCm ?? ''), weightKg: String(profile.weightKg ?? '') });
+  const [open, setOpen] = useState(null);
+  const [saved, setSaved] = useState(false);
+  const set = (k) => (v) => { setSaved(false); setP((x) => ({ ...x, [k]: v })); };
+  const toggle = (k) => setOpen(open === k ? null : k);
+
+  const save = async () => {
+    const next = {
+      ...p, age: Number(p.age) || null, heightCm: Number(p.heightCm) || null, weightKg: Number(p.weightKg) || null,
+      region: detectRegion(p.nativePlace, `${p.city} ${p.country}`),
+    };
+    await saveProfile(next);
+    setSaved(true);
+    return next;
+  };
+
+  const bmi = p.heightCm && p.weightKg ? (Number(p.weightKg) / Math.pow(Number(p.heightCm) / 100, 2)).toFixed(1) : null;
+
+  return (
+    <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 120 }} keyboardShouldPersistTaps="handled">
+      <Txt v="h1" style={{ marginTop: 8 }}>{profile.name}</Txt>
+      <Txt v="small" style={{ marginBottom: 18 }}>
+        {[profile.age && `${profile.age} yrs`, profile.heightCm && `${profile.heightCm} cm`, profile.weightKg && `${profile.weightKg} kg`, bmi && `BMI ${bmi}`].filter(Boolean).join(' · ')}
+      </Txt>
+
+      <Section title="Personal details" open={open === 'me'} onToggle={() => toggle('me')}>
+        <Field label="Name" value={p.name} onChangeText={set('name')} />
+        <Row style={{ justifyContent: 'space-between' }}>
+          <Field style={{ width: '31%' }} label="Age" keyboardType="numeric" value={p.age} onChangeText={set('age')} />
+          <Field style={{ width: '31%' }} label="Height cm" keyboardType="numeric" value={p.heightCm} onChangeText={set('heightCm')} />
+          <Field style={{ width: '31%' }} label="Weight kg" keyboardType="numeric" value={p.weightKg} onChangeText={set('weightKg')} />
+        </Row>
+        <Field label="Current city" value={p.city} onChangeText={set('city')} />
+        <Field label="Country" value={p.country} onChangeText={set('country')} />
+        <Field label="Timezone" value={p.timezone} onChangeText={set('timezone')} autoCapitalize="none" hint="IANA name, e.g. Asia/Kolkata" />
+        <Field label="Native place" value={p.nativePlace} onChangeText={set('nativePlace')} />
+      </Section>
+
+      <Section title="Daily targets" color={C.green} open={open === 'targets'} onToggle={() => toggle('targets')}>
+        <TargetsForm targets={p.targets} weightKg={p.weightKg} onChange={(t) => { setSaved(false); setP((x) => ({ ...x, targets: t })); }} />
+      </Section>
+
+      <Section title={`Regular foods (${p.regularIds.length})`} color={C.sky} open={open === 'foods'} onToggle={() => toggle('foods')}>
+        <FoodSelector selected={p.regularIds} onChange={(ids) => { setSaved(false); setP((x) => ({ ...x, regularIds: ids })); }} />
+      </Section>
+
+      <Section title={`My custom foods (${customFoods.length})`} color={C.pink} open={open === 'custom'} onToggle={() => toggle('custom')}>
+        {!customFoods.length && <Txt v="small">Foods you add with “Quick estimate → Save” appear here.</Txt>}
+        {customFoods.map((f) => (
+          <Row key={f.id} style={{ justifyContent: 'space-between', paddingVertical: 8 }}>
+            <View style={{ flex: 1 }}>
+              <Txt style={{ fontWeight: '600' }}>{f.name}</Txt>
+              <Txt v="small" style={{ color: '#444' }}>per 100 g: {Math.round(f.per100.kcal)} kcal · P {Math.round(f.per100.p)} g</Txt>
+            </View>
+            <Btn kind="outline" small title="Delete" onPress={() => deleteCustomFood(f.id)} />
+          </Row>
+        ))}
+      </Section>
+
+      <Btn title={saved ? 'Saved ✓' : 'Save changes'} onPress={save} style={{ marginTop: 6 }} />
+      <Btn kind="outline" title="Save & rebuild diet chart" style={{ marginTop: 10 }} onPress={() =>
+        confirm('Rebuild diet chart?', 'Creates a new 7-day plan from your current foods and targets. Manual chart edits are replaced.', 'Rebuild',
+          async () => { const next = await save(); await regeneratePlan(next); })} />
+
+      <Txt v="small" style={{ marginTop: 28, textAlign: 'center' }}>
+        All data stays on this phone. Nutrition values are approximate (IFCT / USDA based).
+      </Txt>
+      <Pressable onPress={() => confirm('Erase everything?', 'Profile, diet chart and all logs will be deleted from this phone.', 'Erase', resetAll, true)}>
+        <Txt v="small" style={{ textAlign: 'center', marginTop: 12, color: '#B4466A' }}>Erase all data</Txt>
+      </Pressable>
+    </ScrollView>
+  );
+}
+
+===== FILE: src/screens/Stats.js =====
+import React, { useEffect, useState } from 'react';
+import { Pressable, ScrollView, View } from 'react-native';
+import { confirm } from '../confirm';
+import { Bar, Btn, Card, Row, Sheet, Txt } from '../components/ui';
+import { NutriLine } from '../components/food';
+import { C, MODE_COLOR, MODE_LABEL } from '../theme';
+import { MICROS, NUTRIENTS, SLOTS, dayTotals, fmt, prettyDate, shiftDateKey, sumItems, targetKcal } from '../nutrition';
+import { useStore } from '../store';
+
+function NutrientRow({ meta, value, target }) {
+  const left = target - value;
+  const status = meta.limit
+    ? (left >= 0 ? `${fmt(left)} ${meta.unit} under limit` : `over by ${fmt(-left)} ${meta.unit}`)
+    : (left > 0 ? `${fmt(left)} ${meta.unit} to go` : 'target reached ✓');
+  return (
+    <View style={{ marginBottom: 14 }}>
+      <Row style={{ justifyContent: 'space-between', marginBottom: 5 }}>
+        <Txt style={{ fontWeight: '700' }}>{meta.label}{meta.k === 'na' ? ` (≈${fmt((value * 2.5) / 1000)} g salt)` : ''}</Txt>
+        <Txt v="small" style={{ color: C.black }}>{fmt(value)} / {fmt(target)} {meta.unit}</Txt>
+      </Row>
+      <Bar value={value} target={target} color={meta.color} limit={meta.limit} />
+      <Txt v="small" style={{ marginTop: 3, color: meta.limit && left < 0 ? '#B4466A' : C.muted }}>{status}</Txt>
+    </View>
+  );
+}
+
+export default function Stats() {
+  const { profile, today, todayKey, getDay, listDays, deleteEntry } = useStore();
+  const [key, setKey] = useState(todayKey);
+  const [past, setPast] = useState(null);
+  const [history, setHistory] = useState(null);
+  const isToday = key === todayKey;
+  const day = isToday ? today : past || { water: 0, entries: [] };
+  const t = profile.targets;
+  const tot = dayTotals(day);
+
+  useEffect(() => { if (!isToday) getDay(key).then(setPast); }, [key, isToday]);
+
+  const openHistory = async () => {
+    const keys = await listDays();
+    const rows = await Promise.all(keys.slice(0, 60).map(async (k) => ({ k, tot: dayTotals(await getDay(k)) })));
+    setHistory(rows);
+  };
+
+  const remove = (e) => confirm('Delete this log?', e.items.map((i) => i.name).join(', '), 'Delete',
+    async () => { await deleteEntry(key, e.id); if (!isToday) setPast(await getDay(key)); }, true);
+
+  const entries = [...day.entries].sort((a, b) => a.t.localeCompare(b.t));
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 120 }}>
+        <Row style={{ justifyContent: 'space-between', marginTop: 8 }}>
+          <Txt v="h1">Stats</Txt>
+          <Btn kind="outline" small title="History" onPress={openHistory} />
+        </Row>
+        <Row style={{ justifyContent: 'space-between', marginVertical: 14 }}>
+          <Btn kind="pastel" color={C.sky} small title="‹" onPress={() => setKey(shiftDateKey(key, -1))} />
+          <Txt v="h3">{isToday ? 'Today' : prettyDate(key)}</Txt>
+          <Btn kind="pastel" color={C.sky} small title="›" disabled={isToday} onPress={() => setKey(shiftDateKey(key, 1))} />
+        </Row>
+
+        <Card color={C.black}>
+          <Txt v="small" style={{ color: '#BBB' }}>Energy</Txt>
+          <Txt v="h1" style={{ color: C.white }}>{Math.round(tot.kcal)} <Txt style={{ color: '#BBB' }}>/ {targetKcal(t)} kcal</Txt></Txt>
+          <Txt v="small" style={{ color: '#BBB', marginTop: 4 }}>{day.entries.length} meals logged · {day.entries.filter((e) => e.mode === 'cheat').length} cheat</Txt>
+        </Card>
+
+        <Card>
+          {NUTRIENTS.map((m) => <NutrientRow key={m.k} meta={m} value={tot[m.k] || 0} target={t[m.k] || 0} />)}
+          <Txt v="small">Plus ≈ {Math.round(tot.w)} ml water from food (not counted above).</Txt>
+        </Card>
+
+        <Card>
+          <Txt v="h3" style={{ marginBottom: 12 }}>Vitamins & minerals</Txt>
+          {MICROS.map((m) => <NutrientRow key={m.k} meta={m} value={tot[m.k] || 0} target={t[m.k] || 0} />)}
+        </Card>
+
+        <Txt v="h2" style={{ marginVertical: 10 }}>Timeline</Txt>
+        {!entries.length && <Txt v="small">No meals logged {isToday ? 'yet today' : 'on this day'}.</Txt>}
+        {entries.map((e) => (
+          <Card key={e.id} color={MODE_COLOR[e.mode]}>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Txt v="h3">{e.t} · {SLOTS.find((s) => s.k === e.slot)?.label || e.slot}</Txt>
+              <Pressable onPress={() => remove(e)} hitSlop={10}><Txt v="h3">✕</Txt></Pressable>
+            </Row>
+            <Txt v="small" style={{ color: '#333', marginBottom: 6 }}>{MODE_LABEL[e.mode]}</Txt>
+            {e.items.map((it, i) => (
+              <View key={i} style={{ paddingVertical: 4 }}>
+                <Row style={{ justifyContent: 'space-between' }}>
+                  <Txt style={{ flex: 1 }}>{it.name}</Txt>
+                  <Txt style={{ fontWeight: '700' }}>{it.grams} g</Txt>
+                </Row>
+                <NutriLine n={it.n} style={{ color: '#444' }} />
+              </View>
+            ))}
+            {e.items.length > 1 && <Txt v="small" style={{ marginTop: 6, color: C.black, fontWeight: '700' }}>Meal total: {Math.round(sumItems(e.items).kcal)} kcal · P {fmt(sumItems(e.items).p)} g</Txt>}
+          </Card>
+        ))}
+      </ScrollView>
+
+      <Sheet visible={!!history} onClose={() => setHistory(null)} title="Past days">
+        {(history || []).map(({ k, tot: h }) => (
+          <Pressable key={k} onPress={() => { setKey(k); setHistory(null); }}
+            style={({ pressed }) => ({ paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.line, opacity: pressed ? 0.6 : 1 })}>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Txt style={{ fontWeight: '600' }}>{k === todayKey ? 'Today' : prettyDate(k)}</Txt>
+              <Txt v="small">{Math.round(h.kcal)} kcal · P {fmt(h.p)} g · {(h.water / 1000).toFixed(1)} L</Txt>
+            </Row>
+          </Pressable>
+        ))}
+        {history && !history.length && <Txt v="small">No history yet.</Txt>}
+      </Sheet>
+    </View>
+  );
+}
+
+===== FILE: src/storage.js =====
+// Local on-device storage (AsyncStorage). Nothing leaves the phone.
+//
+// Schema (key -> JSON value):
+//   profile      { name, age, heightCm, weightKg, city, country, timezone, nativePlace,
+//                  region, targets: {p,c,fib,f,sug,na,water,vc,fe,ca,k}, regularIds: [foodId], onboarded }
+//   plan         { Monday: { breakfast: [{foodId, grams}], lunch: [...], snacks: [...], dinner: [...] }, ... }
+//   customFoods  [ { id, name, cat: 'My Foods', role, meals, region, serving, per100: {...} } ]
+//   day:YYYY-MM-DD  { water: ml, waterLog: [{t, ml}],
+//                     entries: [{ id, t: 'HH:MM', slot, mode: 'plan'|'mood'|'cheat',
+//                                 items: [{ foodId, name, grams, n: {kcal,p,c,...} }] }] }
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const get = async (key, fallback = null) => {
+  try {
+    const v = await AsyncStorage.getItem(key);
+    return v ? JSON.parse(v) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+};
+const set = (key, value) => AsyncStorage.setItem(key, JSON.stringify(value));
+
+export const db = {
+  getProfile: () => get('profile'),
+  saveProfile: (p) => set('profile', p),
+  getPlan: () => get('plan'),
+  savePlan: (p) => set('plan', p),
+  getCustomFoods: () => get('customFoods', []),
+  saveCustomFoods: (list) => set('customFoods', list),
+  getDay: (key) => get(`day:${key}`, { water: 0, waterLog: [], entries: [] }),
+  saveDay: (key, day) => set(`day:${key}`, day),
+  async listDays() {
+    const keys = await AsyncStorage.getAllKeys();
+    return keys.filter((k) => k.startsWith('day:')).map((k) => k.slice(4)).sort().reverse();
+  },
+  resetAll: () => AsyncStorage.clear(),
+};
+
+===== FILE: src/store.js =====
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
+import { db } from './storage';
+import { BASE_FOODS } from './data/foods';
+import { calc, dateKey, timeLabel } from './nutrition';
+import { generatePlan } from './planner';
+
+const Ctx = createContext(null);
+export const useStore = () => useContext(Ctx);
+
+export function StoreProvider({ children }) {
+  const [ready, setReady] = useState(false);
+  const [profile, setProfile] = useState(null);
+  const [plan, setPlan] = useState(null);
+  const [customFoods, setCustomFoods] = useState([]);
+  const [todayKey, setTodayKey] = useState(dateKey());
+  const [today, setToday] = useState({ water: 0, waterLog: [], entries: [] });
+
+  const foods = useMemo(() => [...BASE_FOODS, ...customFoods], [customFoods]);
+  const foodById = useMemo(() => Object.fromEntries(foods.map((f) => [f.id, f])), [foods]);
+  const tz = profile?.timezone;
+
+  useEffect(() => {
+    (async () => {
+      const [p, pl, cf] = await Promise.all([db.getProfile(), db.getPlan(), db.getCustomFoods()]);
+      setProfile(p);
+      setPlan(pl);
+      setCustomFoods(cf || []);
+      const k = dateKey(p?.timezone);
+      setTodayKey(k);
+      setToday(await db.getDay(k));
+      setReady(true);
+    })();
+  }, []);
+
+  // Roll over to a new day when the app comes back to the foreground after midnight.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', async (s) => {
+      if (s !== 'active') return;
+      const k = dateKey(tz);
+      if (k !== todayKey) {
+        setTodayKey(k);
+        setToday(await db.getDay(k));
+      }
+    });
+    return () => sub.remove();
+  }, [tz, todayKey]);
+
+  const updateToday = useCallback(async (fn) => {
+    const k = dateKey(tz);
+    const base = k === todayKey ? today : await db.getDay(k);
+    const next = fn(base);
+    setTodayKey(k);
+    setToday(next);
+    await db.saveDay(k, next);
+  }, [tz, today, todayKey]);
+
+  const api = {
+    ready, profile, plan, foods, foodById, customFoods, today, todayKey, tz,
+
+    async completeOnboarding(p) {
+      const prof = { ...p, onboarded: true };
+      const pl = generatePlan({ foods, regularIds: prof.regularIds, targets: prof.targets, region: prof.region });
+      setProfile(prof);
+      setPlan(pl);
+      await db.saveProfile(prof);
+      await db.savePlan(pl);
+      const k = dateKey(prof.timezone);
+      setTodayKey(k);
+      setToday(await db.getDay(k));
+    },
+    async saveProfile(p) {
+      setProfile(p);
+      await db.saveProfile(p);
+    },
+    async savePlan(pl) {
+      setPlan(pl);
+      await db.savePlan(pl);
+    },
+    async regeneratePlan(prof) {
+      const src = prof && prof.targets ? prof : profile;
+      const pl = generatePlan({ foods, regularIds: src.regularIds, targets: src.targets, region: src.region });
+      setPlan(pl);
+      await db.savePlan(pl);
+    },
+    async addCustomFood(food) {
+      const f = { cat: 'My Foods', role: 'snack', meals: 'bms', region: 'a', serving: 100, ...food,
+        id: food.id || `custom_${Date.now()}` };
+      const list = [...customFoods.filter((x) => x.id !== f.id), f];
+      setCustomFoods(list);
+      await db.saveCustomFoods(list);
+      return f;
+    },
+    async deleteCustomFood(id) {
+      const list = customFoods.filter((x) => x.id !== id);
+      setCustomFoods(list);
+      await db.saveCustomFoods(list);
+    },
+
+    // items: [{ foodId, grams }] or [{ name, grams, n }] for quick estimates
+    async logMeal({ slot, mode, items }) {
+      const resolved = items.map((it) => {
+        if (it.n) return { foodId: it.foodId || null, name: it.name, grams: it.grams, n: it.n };
+        const f = foodById[it.foodId];
+        return { foodId: it.foodId, name: f?.name || 'Food', grams: it.grams, n: calc(f, it.grams) };
+      });
+      const entry = { id: String(Date.now()), t: timeLabel(tz), slot, mode, items: resolved };
+      await updateToday((d) => ({ ...d, entries: [...d.entries, entry] }));
+    },
+    async deleteEntry(dayKey, entryId) {
+      if (dayKey === todayKey) {
+        await updateToday((d) => ({ ...d, entries: d.entries.filter((e) => e.id !== entryId) }));
+      } else {
+        const d = await db.getDay(dayKey);
+        await db.saveDay(dayKey, { ...d, entries: d.entries.filter((e) => e.id !== entryId) });
+      }
+    },
+    async addWater(ml) {
+      await updateToday((d) => ({
+        ...d,
+        water: Math.max(0, (d.water || 0) + ml),
+        waterLog: [...(d.waterLog || []), { t: timeLabel(tz), ml }],
+      }));
+    },
+    async undoWater() {
+      await updateToday((d) => {
+        const log = [...(d.waterLog || [])];
+        const last = log.pop();
+        return last ? { ...d, water: Math.max(0, d.water - last.ml), waterLog: log } : d;
+      });
+    },
+    getDay: (k) => db.getDay(k),
+    listDays: () => db.listDays(),
+    async resetAll() {
+      await db.resetAll();
+      setProfile(null);
+      setPlan(null);
+      setCustomFoods([]);
+      setToday({ water: 0, waterLog: [], entries: [] });
+    },
+  };
+
+  return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
+}
+
+===== FILE: src/theme.js =====
+export const C = {
+  black: '#111111',
+  white: '#FFFFFF',
+  bg: '#FAFAF7',
+  line: '#ECECE8',
+  muted: '#7A7A75',
+  green: '#CDEBC5',
+  blue: '#A9BCD0',
+  sky: '#CFE8F7',
+  pink: '#F7D6E0',
+  over: '#E89AB0',
+};
+
+export const R = { card: 22, pill: 999, btn: 16 };
+
+export const T = {
+  h1: { fontSize: 32, fontWeight: '800', color: C.black, letterSpacing: -0.5 },
+  h2: { fontSize: 22, fontWeight: '700', color: C.black },
+  h3: { fontSize: 17, fontWeight: '700', color: C.black },
+  body: { fontSize: 16, color: C.black },
+  small: { fontSize: 13, color: C.muted },
+};
+
+// Colour used for each meal slot card
+export const SLOT_COLOR = { breakfast: C.sky, lunch: C.green, snacks: C.pink, dinner: C.blue };
+export const MODE_COLOR = { plan: C.green, mood: C.sky, cheat: C.pink };
+export const MODE_LABEL = { plan: 'As planned', mood: 'By mood', cheat: 'Cheat meal' };
+
